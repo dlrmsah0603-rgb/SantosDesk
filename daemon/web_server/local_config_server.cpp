@@ -1,0 +1,268 @@
+// cpp-httplib MUST be included before <windows.h> to prevent WinSock redefinition errors.
+#include <httplib.h>
+
+#include "web_server/local_config_server.hpp"
+#include "santos/ipc_protocol.hpp"
+#include "santos/logger.hpp"
+
+namespace santos::daemon {
+
+namespace {
+
+constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>SantosDesk — Remote Control</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1120; --card:#131c31; --border:#253351; --accent:#3b82f6; --danger:#ef4444; --text:#e2e8f0; --muted:#94a3b8; }
+  * { box-sizing:border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { margin:0; padding:18px; background:var(--bg); color:var(--text); }
+  .wrap { max-width:680px; margin:0 auto; display:grid; gap:14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; }
+  h1 { margin:0 0 4px; font-size:1.3rem; }
+  .sub { color:var(--muted); font-size:0.86rem; margin-bottom:10px; }
+  .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .stat { background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:10px; }
+  .stat .k { color:var(--muted); font-size:0.75rem; }
+  .stat .v { font-size:1.05rem; font-weight:600; margin-top:2px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; border-bottom:1px solid #1e293b; }
+  .row:last-child { border-bottom:none; }
+  label { font-size:0.92rem; }
+  input[type=range] { width:180px; accent-color:var(--accent); }
+  input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+  .btns { display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; }
+  button { border:none; border-radius:10px; padding:10px 14px; font-weight:600; cursor:pointer; color:#fff; }
+  .btn-danger { background:var(--danger); }
+  .btn-sec { background:#334155; }
+  .tip { background:#172554; border:1px solid #1e40af; border-radius:10px; padding:10px 12px; font-size:0.84rem; color:#dbeafe; line-height:1.45; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; font-size:0.76rem; background:#1e293b; color:#93c5fd; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>SantosDesk Control Panel</h1>
+    <div class="sub">GTA V Enhanced (DX12) Indoor Virtual Desktop • Live Tuning</div>
+    <div class="grid">
+      <div class="stat"><div class="k">Session State</div><div class="v" id="st-state">-</div></div>
+      <div class="stat"><div class="k">Capture / FPS</div><div class="v" id="st-fps">-</div></div>
+      <div class="stat"><div class="k">Display Mode</div><div class="v" id="st-disp">-</div></div>
+      <div class="stat"><div class="k">VRAM Usage</div><div class="v" id="st-vram">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label for="rcasEnabled">FSR RCAS Sharpening</label>
+      <input id="rcasEnabled" type="checkbox"/>
+    </div>
+    <div class="row">
+      <label for="rcasSharpness">RCAS Sharpness <span class="badge" id="rcasVal">0.55</span></label>
+      <input id="rcasSharpness" type="range" min="0" max="1" step="0.01"/>
+    </div>
+    <div class="row">
+      <label for="hdrOutput">HDR10 Output (Rec.2020 PQ)</label>
+      <input id="hdrOutput" type="checkbox"/>
+    </div>
+    <div class="row">
+      <label for="vramTrimEnabled">VRAM Trim (IDXGIDevice3::Trim)</label>
+      <input id="vramTrimEnabled" type="checkbox"/>
+    </div>
+    <div class="row">
+      <label for="lockCursorOnFallback">Lock Cursor on Single-Monitor Fallback</label>
+      <input id="lockCursorOnFallback" type="checkbox"/>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tip">
+      <strong>가상 모니터 DPI 안내:</strong> 1920×1080 가상 화면을 1280×720 인게임 TV에 축소 렌더링할 때 텍스트 가독성을 높이려면 Windows 디스플레이 설정에서 2번 가상 모니터 배율을 <strong>125% ~ 150%</strong>로 권장합니다.
+    </div>
+    <div class="btns">
+      <button class="btn-danger" onclick="sendAction('power_off')">⏻ PC 끄기 (게임 복귀)</button>
+      <button class="btn-sec" onclick="sendAction('emergency_release')">비상 커서 해제 (Ctrl+Alt+F8)</button>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let busy = false;
+async function poll() {
+  if (busy) return;
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    const t = data.telemetry || {};
+    const c = data.config || {};
+    $('st-state').textContent = t.state || 'NO_SIGNAL';
+    $('st-fps').textContent = `${(t.fps||0).toFixed(1)} fps / ${(t.captureMs||0).toFixed(2)} ms`;
+    $('st-disp').textContent = data.vddMounted ? 'Virtual (MttVDD)' : (t.isFallbackDisplay ? 'Fallback Monitor' : (data.vddInstalled ? 'VDD Ready' : 'Physical'));
+    $('st-vram').textContent = `${(t.vramUsageMb||0).toFixed(0)} / ${(t.vramBudgetMb||0).toFixed(0)} MB`;
+    if (document.activeElement.tagName !== 'INPUT') {
+      $('rcasEnabled').checked = !!c.rcasEnabled;
+      $('rcasSharpness').value = c.rcasSharpness ?? 0.55;
+      $('rcasVal').textContent = Number(c.rcasSharpness ?? 0.55).toFixed(2);
+      $('hdrOutput').checked = !!c.hdrOutput;
+      $('vramTrimEnabled').checked = !!c.vramTrimEnabled;
+      $('lockCursorOnFallback').checked = !!c.lockCursorOnFallback;
+    }
+  } catch (e) {}
+}
+async function pushConfig() {
+  busy = true;
+  const body = {
+    rcasEnabled: $('rcasEnabled').checked,
+    rcasSharpness: parseFloat($('rcasSharpness').value),
+    hdrOutput: $('hdrOutput').checked,
+    vramTrimEnabled: $('vramTrimEnabled').checked,
+    lockCursorOnFallback: $('lockCursorOnFallback').checked
+  };
+  $('rcasVal').textContent = body.rcasSharpness.toFixed(2);
+  try {
+    await fetch('/api/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  } finally {
+    busy = false;
+  }
+}
+async function sendAction(action) {
+  await fetch('/api/action', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action}) });
+}
+['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback'].forEach(id => {
+  $(id).addEventListener('input', pushConfig);
+  $(id).addEventListener('change', pushConfig);
+});
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>
+)HTML";
+
+} // namespace
+
+struct LocalConfigServer::Impl {
+    std::mutex            mutex;
+    RuntimeConfig         config;
+    SessionTelemetry      telemetry;
+    bool                  vddInstalled = false;
+    bool                  vddMounted   = false;
+    ConfigChangedCallback onConfigChanged;
+    ActionCallback        onAction;
+    httplib::Server       server;
+    std::thread           thread;
+    std::atomic<bool>     running{false};
+};
+
+LocalConfigServer::LocalConfigServer() : impl_(std::make_unique<Impl>()) {}
+
+LocalConfigServer::~LocalConfigServer() {
+    Stop();
+}
+
+bool LocalConfigServer::Start(uint32_t port,
+                              const RuntimeConfig& initialConfig,
+                              ConfigChangedCallback onConfigChanged,
+                              ActionCallback onAction) {
+    if (impl_->running.exchange(true)) return true;
+
+    impl_->config = initialConfig;
+    impl_->config.webPort = port;
+    impl_->onConfigChanged = std::move(onConfigChanged);
+    impl_->onAction = std::move(onAction);
+
+    impl_->server.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(kDashboardHtml, "text/html; charset=utf-8");
+    });
+
+    impl_->server.Get("/api/status", [this](const httplib::Request&, httplib::Response& res) {
+        nlohmann::json body;
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            body["config"] = impl_->config;
+            body["telemetry"] = impl_->telemetry;
+            body["vddInstalled"] = impl_->vddInstalled;
+            body["vddMounted"] = impl_->vddMounted;
+        }
+        res.set_content(body.dump(), "application/json; charset=utf-8");
+    });
+
+    impl_->server.Post("/api/config", [this](const httplib::Request& req, httplib::Response& res) {
+        RuntimeConfig updated;
+        try {
+            const nlohmann::json patch = nlohmann::json::parse(req.body);
+            {
+                std::lock_guard<std::mutex> lock(impl_->mutex);
+                santos::from_json(patch, impl_->config);
+                updated = impl_->config;
+            }
+            if (impl_->onConfigChanged) {
+                impl_->onConfigChanged(updated);
+            }
+            nlohmann::json resp{{"ok", true}, {"config", updated}};
+            res.set_content(resp.dump(), "application/json; charset=utf-8");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            nlohmann::json resp{{"ok", false}, {"error", e.what()}};
+            res.set_content(resp.dump(), "application/json; charset=utf-8");
+        }
+    });
+
+    impl_->server.Post("/api/action", [this](const httplib::Request& req, httplib::Response& res) {
+        try {
+            const nlohmann::json body = nlohmann::json::parse(req.body);
+            const std::string action = body.value("action", std::string{});
+            if (action.empty()) {
+                res.status = 400;
+                res.set_content(R"({"ok":false,"error":"missing action"})", "application/json");
+                return;
+            }
+            if (impl_->onAction) {
+                impl_->onAction(action);
+            }
+            res.set_content(R"({"ok":true})", "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            nlohmann::json resp{{"ok", false}, {"error", e.what()}};
+            res.set_content(resp.dump(), "application/json; charset=utf-8");
+        }
+    });
+
+    impl_->thread = std::thread([this, port]() {
+        SANTOS_LOG_INFO("[Web] Listening on http://0.0.0.0:%u", port);
+        impl_->server.listen("0.0.0.0", static_cast<int>(port));
+        impl_->running.store(false);
+    });
+
+    return true;
+}
+
+void LocalConfigServer::Stop() {
+    if (!impl_) return;
+    if (impl_->running.load() || impl_->thread.joinable()) {
+        impl_->server.stop();
+        if (impl_->thread.joinable()) {
+            impl_->thread.join();
+        }
+        impl_->running.store(false);
+    }
+}
+
+void LocalConfigServer::UpdateTelemetry(const SessionTelemetry& telemetry) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->telemetry = telemetry;
+}
+
+void LocalConfigServer::UpdateVddStatus(bool installed, bool mounted) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->vddInstalled = installed;
+    impl_->vddMounted = mounted;
+}
+
+RuntimeConfig LocalConfigServer::GetConfig() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->config;
+}
+
+} // namespace santos::daemon

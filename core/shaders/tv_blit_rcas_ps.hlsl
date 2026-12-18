@@ -1,0 +1,110 @@
+Texture2D<float4> gSourceTex   : register(t0);
+Texture2D<float4> gCursorTex   : register(t1);
+SamplerState      gLinearClamp : register(s0);
+
+cbuffer BlitConstants : register(b0) {
+    float2 gSourceSize;
+    float2 gTargetSize;
+    float  gRcasEnabled;
+    float  gRcasSharpness;     // 0.0 (soft) .. 1.0 (sharp)
+    float  gHdrOutput;         // 0.0 = sRGB, 1.0 = HDR10 (Rec.2020 + ST.2084 PQ)
+    float  gHdrPaperWhiteNits;
+    float4 gCursorRect;        // (u0, v0, uWidth, uHeight) in normalized UV
+    float  gCursorVisible;
+    float  gPad0;
+    float  gPad1;
+    float  gPad2;
+};
+
+float Luma709(float3 c) {
+    return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
+}
+
+// AMD FSR 1.0 RCAS-inspired 5-tap contrast-adaptive sharpening (ringing-free)
+float3 SampleWithRcas(float2 uv) {
+    float3 e = gSourceTex.SampleLevel(gLinearClamp, uv, 0).rgb;
+    if (gRcasEnabled < 0.5f || gRcasSharpness <= 0.001f) {
+        return e;
+    }
+
+    float2 texel = 1.0f / max(gTargetSize, float2(1.0f, 1.0f));
+    float3 b = gSourceTex.SampleLevel(gLinearClamp, uv + float2(0.0f, -texel.y), 0).rgb;
+    float3 d = gSourceTex.SampleLevel(gLinearClamp, uv + float2(-texel.x, 0.0f), 0).rgb;
+    float3 f = gSourceTex.SampleLevel(gLinearClamp, uv + float2( texel.x, 0.0f), 0).rgb;
+    float3 h = gSourceTex.SampleLevel(gLinearClamp, uv + float2(0.0f,  texel.y), 0).rgb;
+
+    float bL = Luma709(b);
+    float dL = Luma709(d);
+    float eL = Luma709(e);
+    float fL = Luma709(f);
+    float hL = Luma709(h);
+
+    float min4 = min(min(bL, dL), min(fL, hL));
+    float max4 = max(max(bL, dL), max(fL, hL));
+    float minL = min(min4, eL);
+    float maxL = max(max4, eL);
+
+    float peak = lerp(8.0f, 4.0f, saturate(gRcasSharpness));
+    float hitMin = minL / max(4.0f * maxL, 1e-4f);
+    float hitMax = (1.0f - maxL) / max(4.0f * minL - 4.0f, -1e-4f);
+    float lobe = max(-hitMin, hitMax);
+    float w = max(-1.0f / peak, min(lobe, 0.0f)) * saturate(gRcasSharpness);
+
+    float3 sum = b + d + f + h;
+    return saturate((e + w * sum) / max(1.0f + 4.0f * w, 1e-4f));
+}
+
+float3 SrgbToLinear(float3 srgb) {
+    float3 lo = srgb / 12.92f;
+    float3 hi = pow(max((srgb + 0.055f) / 1.055f, 0.0f), 2.4f);
+    return lerp(lo, hi, step(0.04045f, srgb));
+}
+
+float3 Rec709ToRec2020(float3 c) {
+    const float3x3 m = float3x3(
+        0.6274040f, 0.3292820f, 0.0433136f,
+        0.0690970f, 0.9195400f, 0.0113612f,
+        0.0163916f, 0.0880132f, 0.8955950f
+    );
+    return mul(m, c);
+}
+
+float3 LinearToSt2084Pq(float3 linearNits) {
+    const float m1 = 2610.0f / 16384.0f;
+    const float m2 = (2523.0f / 4096.0f) * 128.0f;
+    const float c1 = 3424.0f / 4096.0f;
+    const float c2 = (2413.0f / 4096.0f) * 32.0f;
+    const float c3 = (2392.0f / 4096.0f) * 32.0f;
+
+    float3 y = saturate(linearNits / 10000.0f);
+    float3 ym = pow(y, m1);
+    return pow(saturate((c1 + c2 * ym) / (1.0f + c3 * ym)), m2);
+}
+
+struct PSIn {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+float4 main(PSIn input) : SV_Target {
+    // 1. Linear downscale + optional FSR RCAS sharpening
+    float3 color = SampleWithRcas(input.uv);
+
+    // 2. OS hardware cursor overlay compositing
+    if (gCursorVisible > 0.5f && gCursorRect.z > 0.0f && gCursorRect.w > 0.0f) {
+        float2 cuv = (input.uv - gCursorRect.xy) / gCursorRect.zw;
+        if (all(cuv >= 0.0f) && all(cuv <= 1.0f)) {
+            float4 cur = gCursorTex.SampleLevel(gLinearClamp, cuv, 0);
+            color = lerp(color, cur.rgb, cur.a);
+        }
+    }
+
+    // 3. Output color space conversion (sRGB passthrough or HDR10 PQ)
+    if (gHdrOutput > 0.5f) {
+        float3 lin709  = SrgbToLinear(color);
+        float3 lin2020 = Rec709ToRec2020(lin709) * gHdrPaperWhiteNits;
+        color = LinearToSt2084Pq(lin2020);
+    }
+
+    return float4(color, 1.0f);
+}
