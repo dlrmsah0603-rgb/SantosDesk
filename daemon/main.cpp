@@ -9,11 +9,13 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 
 namespace {
@@ -21,8 +23,84 @@ namespace {
 constexpr UINT kMsgDaemonShutdown = WM_APP + 100;
 constexpr UINT kMsgShowShell      = WM_APP + 101;
 constexpr UINT kMsgHideShell      = WM_APP + 102;
+constexpr UINT kMsgTrayIcon       = WM_APP + 103;
+
+constexpr UINT kTrayCmdOpenWeb    = 2001;
+constexpr UINT kTrayCmdOpenFolder = 2002;
+constexpr UINT kTrayCmdHideShell  = 2003;
+constexpr UINT kTrayCmdExit       = 2004;
+
+constexpr wchar_t kTrayWindowClass[] = L"SantosDesk_TrayWindowClass";
 
 DWORD gMainThreadId = 0;
+
+struct TrayContext {
+    uint32_t              webPort = 28500;
+    std::function<void()> onOpenFolder;
+    std::function<void()> onHideAndRelease;
+    std::function<void()> onQuit;
+};
+
+void OpenWebUi(uint32_t port) {
+    const std::wstring url = L"http://localhost:" + std::to_wstring(port);
+    ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<TrayContext*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        ctx = static_cast<TrayContext*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(ctx));
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+
+    if (msg == kMsgTrayIcon && ctx) {
+        if (lParam == WM_LBUTTONDBLCLK) {
+            OpenWebUi(ctx->webPort);
+            return 0;
+        }
+        if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                const std::wstring openWebLabel =
+                    L"웹 제어판 열기 (localhost:" + std::to_wstring(ctx->webPort) + L")";
+                AppendMenuW(menu, MF_STRING, kTrayCmdOpenWeb, openWebLabel.c_str());
+                AppendMenuW(menu, MF_STRING, kTrayCmdOpenFolder, L"바탕화면 폴더 열기");
+                AppendMenuW(menu, MF_STRING, kTrayCmdHideShell, L"가상 바탕화면 숨기기 / 커서 해제");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"데몬 종료 (Exit)");
+
+                SetForegroundWindow(hwnd);
+                const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                DestroyMenu(menu);
+
+                switch (cmd) {
+                    case kTrayCmdOpenWeb:
+                        OpenWebUi(ctx->webPort);
+                        break;
+                    case kTrayCmdOpenFolder:
+                        if (ctx->onOpenFolder) ctx->onOpenFolder();
+                        break;
+                    case kTrayCmdHideShell:
+                        if (ctx->onHideAndRelease) ctx->onHideAndRelease();
+                        break;
+                    case kTrayCmdExit:
+                        if (ctx->onQuit) ctx->onQuit();
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return 0;
+        }
+    }
+
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 
 BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
     if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_BREAK_EVENT) {
@@ -73,6 +151,7 @@ void SaveConfig(const santos::RuntimeConfig& cfg) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     gMainThreadId = GetCurrentThreadId();
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
@@ -91,10 +170,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex shellRectMutex;
     RECT pendingShellRect{};
     std::atomic<uint64_t> serverSeq{1000};
+    std::atomic<santos::SessionState> lastClientState{santos::SessionState::NoSignal};
 
     auto performUnmountAndCleanup = [&](bool saveLayout) {
-        if (saveLayout && gMainThreadId != 0) {
-            PostThreadMessageW(gMainThreadId, kMsgHideShell, 0, 0);
+        if (gMainThreadId != 0) {
+            PostThreadMessageW(gMainThreadId, kMsgHideShell, saveLayout ? 1 : 0, 0);
         }
         ClipCursor(nullptr);
         std::string unmountErr;
@@ -107,11 +187,51 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         env.type = santos::IpcMessageType::PowerOffRequested;
         env.seq = serverSeq.fetch_add(1);
         env.payload = {{"reason", "desktop_icon"}};
-        if (!ipc.SendToClient(env)) {
-            SANTOS_LOG_INFO("[Daemon] No IPC client connected; hiding shell locally.");
+        const bool sent = ipc.SendToClient(env);
+        if (!sent || lastClientState.load() == santos::SessionState::NoSignal) {
+            SANTOS_LOG_INFO("[Daemon] Shell power-off triggered (sent=%d, state=%s); hiding shell locally.",
+                            sent ? 1 : 0, santos::ToString(lastClientState.load()));
             performUnmountAndCleanup(true);
         }
     });
+
+    // System tray icon for easy access, status tooltip, and clean shutdown
+    TrayContext trayCtx{};
+    trayCtx.webPort = config.webPort;
+    trayCtx.onOpenFolder = [&]() {
+        shell.OpenDesktopFolder();
+    };
+    trayCtx.onHideAndRelease = [&]() {
+        performUnmountAndCleanup(true);
+    };
+    trayCtx.onQuit = [&]() {
+        if (gMainThreadId != 0) {
+            PostThreadMessageW(gMainThreadId, kMsgDaemonShutdown, 0, 0);
+        }
+    };
+
+    WNDCLASSEXW trayWc{};
+    trayWc.cbSize = sizeof(trayWc);
+    trayWc.lpfnWndProc = TrayWndProc;
+    trayWc.hInstance = GetModuleHandleW(nullptr);
+    trayWc.lpszClassName = kTrayWindowClass;
+    RegisterClassExW(&trayWc);
+
+    HWND trayHwnd = CreateWindowExW(
+        0, kTrayWindowClass, L"SantosDesk Daemon Tray", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, trayWc.hInstance, &trayCtx);
+
+    NOTIFYICONDATAW nid{};
+    if (trayHwnd) {
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = trayHwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = kMsgTrayIcon;
+        nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wcscpy_s(nid.szTip, L"SantosDesk Daemon (http://localhost:28500)");
+        Shell_NotifyIconW(NIM_ADD, &nid);
+    }
 
     watchdog.Start([&](const std::string& reason) {
         SANTOS_LOG_WARN("[Daemon] Watchdog recovery triggered: %s", reason.c_str());
@@ -136,7 +256,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 env.type = santos::IpcMessageType::PowerOffRequested;
                 env.seq = serverSeq.fetch_add(1);
                 env.payload = {{"reason", "web_ui"}};
-                ipc.SendToClient(env);
+                const bool sent = ipc.SendToClient(env);
+                if (!sent || lastClientState.load() == santos::SessionState::NoSignal) {
+                    performUnmountAndCleanup(true);
+                }
             } else if (action == "emergency_release") {
                 ClipCursor(nullptr);
                 santos::IpcEnvelope env{};
@@ -144,6 +267,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 env.seq = serverSeq.fetch_add(1);
                 env.payload = {{"reason", "web_ui"}};
                 ipc.SendToClient(env);
+            } else if (action == "quit_daemon") {
+                SANTOS_LOG_INFO("[Daemon] Quit requested via Web UI");
+                if (gMainThreadId != 0) {
+                    PostThreadMessageW(gMainThreadId, kMsgDaemonShutdown, 0, 0);
+                }
             }
         });
 
@@ -212,6 +340,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     santos::SessionTelemetry tel{};
                     try {
                         tel = env.payload.get<santos::SessionTelemetry>();
+                        lastClientState.store(tel.state);
                         webServer.UpdateTelemetry(tel);
                     } catch (...) {}
                     break;
@@ -229,6 +358,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         },
         [&]() {
+            lastClientState.store(santos::SessionState::NoSignal);
             watchdog.NotifyClientDisconnected();
         });
 
@@ -249,7 +379,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 continue;
             }
             if (msg.message == kMsgHideShell) {
-                shell.Hide();
+                shell.Hide(msg.wParam != 0);
                 continue;
             }
         }
@@ -258,6 +388,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     SANTOS_LOG_INFO("=== SantosDesk.Daemon shutting down ===");
+    if (trayHwnd) {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        DestroyWindow(trayHwnd);
+        trayHwnd = nullptr;
+    }
     ipc.Stop();
     watchdog.Stop();
     webServer.Stop();

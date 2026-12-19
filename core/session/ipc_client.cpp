@@ -19,7 +19,7 @@ bool IpcClient::Connect(const char* adapterId, PushHandler onPush) {
         0,
         nullptr,
         OPEN_EXISTING,
-        0,
+        FILE_FLAG_OVERLAPPED,
         nullptr);
 
     if (hPipe == INVALID_HANDLE_VALUE) {

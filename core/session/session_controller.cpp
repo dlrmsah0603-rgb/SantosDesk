@@ -92,7 +92,11 @@ void SessionController::HandleDaemonPush(const IpcEnvelope& env) {
     switch (env.type) {
         case IpcMessageType::PowerOffRequested:
             SANTOS_LOG_INFO("[Session] Received PowerOffRequested from Daemon");
-            RequestPowerOff();
+            if (state_.load() == SessionState::NoSignal) {
+                ipc_.SendFireAndForget(IpcMessageType::UnmountDisplayRequest, {{"saveLayout", true}});
+            } else {
+                pendingPowerOff_.store(true);
+            }
             break;
         case IpcMessageType::ConfigUpdated:
             try {
@@ -109,7 +113,7 @@ void SessionController::HandleDaemonPush(const IpcEnvelope& env) {
             } catch (...) {}
             break;
         case IpcMessageType::EmergencyRelease:
-            SetInputCapturePaused(true);
+            pendingEmergencyRelease_.store(true);
             break;
         default:
             break;
@@ -131,6 +135,7 @@ void SessionController::TransitionTo(SessionState newState) {
         const bool shouldClip = !displayTarget_.isFallback || cfg.lockCursorOnFallback;
         inputGuard_.SetActivePcCapture(true, displayTarget_.desktopRect, shouldClip);
     } else {
+        renderer_.ClearBoundSource();
         inputGuard_.SetActivePcCapture(false, {}, false);
     }
 
@@ -280,6 +285,8 @@ void SessionController::StartShutdownWorker() {
     shutdownWorkerDone_.store(false);
 
     transitionThread_ = std::thread([this]() {
+        // Give in-flight DX12 command lists time to retire after leaving ActivePc and clearing SRV slot 0
+        Sleep(150);
         desktopSource_.Shutdown();
 
         if (ipc_.IsConnected()) {
@@ -296,6 +303,14 @@ void SessionController::StartShutdownWorker() {
 void SessionController::Tick(float deltaSec) {
     totalTimeSec_ += deltaSec;
     stateElapsedSec_ += deltaSec;
+
+    // 0. Dispatch cross-thread IPC push actions safely on main thread
+    if (pendingEmergencyRelease_.exchange(false)) {
+        SetInputCapturePaused(true);
+    }
+    if (pendingPowerOff_.exchange(false)) {
+        RequestPowerOff();
+    }
 
     // 1. Always poll emergency escape (Ctrl+Alt+F8)
     inputGuard_.PollHotkeys();
@@ -319,6 +334,9 @@ void SessionController::Tick(float deltaSec) {
             } else {
                 SANTOS_LOG_ERR("[Session] Boot failed; returning to NO_SIGNAL");
                 if (gameAdapter_) gameAdapter_->ThrottleWorldStreaming(false);
+                if (ipc_.IsConnected()) {
+                    ipc_.SendFireAndForget(IpcMessageType::UnmountDisplayRequest, {{"saveLayout", false}});
+                }
                 TransitionTo(SessionState::NoSignal);
             }
         }

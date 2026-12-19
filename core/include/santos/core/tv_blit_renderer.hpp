@@ -33,6 +33,7 @@ public:
 
     bool Initialize(ID3D12Device* device, IDXGIAdapter* adapter);
     void Shutdown();
+    void ClearBoundSource();
 
     // Synchronizes the game/host CommandQueue with the cross-API D3D11.4->D3D12 shared fence.
     void PreExecuteSync(ID3D12CommandQueue* cmdQueue, const SharedTextureView& view);

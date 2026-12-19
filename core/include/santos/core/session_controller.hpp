@@ -85,6 +85,8 @@ private:
     std::atomic<bool> bootWorkerOk_{false};
     std::atomic<bool> shutdownWorkerDone_{false};
     std::atomic<bool> f8DownPrev_{false};
+    std::atomic<bool> pendingPowerOff_{false};
+    std::atomic<bool> pendingEmergencyRelease_{false};
     bool              inputPausedByUser_ = false;
     std::thread       transitionThread_;
 

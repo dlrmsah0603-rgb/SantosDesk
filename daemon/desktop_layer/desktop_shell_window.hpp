@@ -32,11 +32,13 @@ public:
     void Shutdown();
 
     bool ShowOnRect(const RECT& desktopRect);
-    void Hide();
+    void Hide(bool saveLayout = true);
     bool IsVisible() const noexcept { return visible_.load(); }
 
     void SaveLayout();
     void LoadLayout();
+    void OpenDesktopFolder();
+    int  ImportWindowsDesktopIcons();
     const std::filesystem::path& GetDesktopFolder() const noexcept { return desktopFolder_; }
 
 private:
@@ -60,7 +62,12 @@ private:
     Microsoft::WRL::ComPtr<ID2D1Bitmap> CreateBitmapFromIcon(HICON hIcon);
     int  HitTestItem(int x, int y) const;
     void LaunchItem(const DesktopIconItem& item);
+    void LaunchAndPlaceOnMonitor(const std::wstring& file,
+                                 const std::wstring& params,
+                                 const std::wstring& verb);
     POINT SnapToGrid(POINT pt) const;
+    POINT ClientPxToDip(int px, int py) const;
+    SIZE  GetClientDipSize() const;
 
     void StartFolderWatcher();
     void StopFolderWatcher();
@@ -76,6 +83,8 @@ private:
     HWND             hwnd_          = nullptr;
     std::atomic<bool> visible_{false};
     RECT             currentRect_   = {};
+    float            dpiScale_      = 1.0f;
+    bool             desktopIconsImported_ = false;
     PowerOffCallback onPowerOff_;
 
     std::filesystem::path desktopFolder_;

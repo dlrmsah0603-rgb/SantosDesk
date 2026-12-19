@@ -11,27 +11,34 @@ cbuffer BlitConstants : register(b0) {
     float  gHdrPaperWhiteNits;
     float4 gCursorRect;        // (u0, v0, uWidth, uHeight) in normalized UV
     float  gCursorVisible;
-    float  gPad0;
+    float  gRotation;          // DXGI_MODE_ROTATION (1=Id, 2=90, 3=180, 4=270)
     float  gPad1;
     float  gPad2;
 };
+
+float2 DesktopToTexUv(float2 uv, float rot) {
+    if (rot > 1.5f && rot < 2.5f) return float2(uv.y, 1.0f - uv.x);          // ROTATE90
+    if (rot > 2.5f && rot < 3.5f) return float2(1.0f - uv.x, 1.0f - uv.y);   // ROTATE180
+    if (rot > 3.5f)               return float2(1.0f - uv.y, uv.x);          // ROTATE270
+    return uv;
+}
 
 float Luma709(float3 c) {
     return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
 }
 
 // AMD FSR 1.0 RCAS-inspired 5-tap contrast-adaptive sharpening (ringing-free)
-float3 SampleWithRcas(float2 uv) {
-    float3 e = gSourceTex.SampleLevel(gLinearClamp, uv, 0).rgb;
+float3 SampleWithRcas(float2 deskUv) {
+    float3 e = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv), gRotation), 0).rgb;
     if (gRcasEnabled < 0.5f || gRcasSharpness <= 0.001f) {
         return e;
     }
 
     float2 texel = 1.0f / max(gTargetSize, float2(1.0f, 1.0f));
-    float3 b = gSourceTex.SampleLevel(gLinearClamp, uv + float2(0.0f, -texel.y), 0).rgb;
-    float3 d = gSourceTex.SampleLevel(gLinearClamp, uv + float2(-texel.x, 0.0f), 0).rgb;
-    float3 f = gSourceTex.SampleLevel(gLinearClamp, uv + float2( texel.x, 0.0f), 0).rgb;
-    float3 h = gSourceTex.SampleLevel(gLinearClamp, uv + float2(0.0f,  texel.y), 0).rgb;
+    float3 b = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(0.0f, -texel.y)), gRotation), 0).rgb;
+    float3 d = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(-texel.x, 0.0f)), gRotation), 0).rgb;
+    float3 f = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2( texel.x, 0.0f)), gRotation), 0).rgb;
+    float3 h = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(0.0f,  texel.y)), gRotation), 0).rgb;
 
     float bL = Luma709(b);
     float dL = Luma709(d);
@@ -87,12 +94,29 @@ struct PSIn {
 };
 
 float4 main(PSIn input) : SV_Target {
+    // 0. Aspect-preserving pillarbox/letterbox mapping into logical desktop UV
+    float2 deskUv = input.uv;
+    float srcAspect = gSourceSize.x / max(gSourceSize.y, 1.0f);
+    float dstAspect = gTargetSize.x / max(gTargetSize.y, 1.0f);
+    if (abs(srcAspect - dstAspect) > 0.02f) {
+        if (srcAspect < dstAspect) {
+            float scaleX = dstAspect / srcAspect;
+            deskUv.x = (input.uv.x - 0.5f) * scaleX + 0.5f;
+        } else {
+            float scaleY = srcAspect / dstAspect;
+            deskUv.y = (input.uv.y - 0.5f) * scaleY + 0.5f;
+        }
+        if (any(deskUv < 0.0f) || any(deskUv > 1.0f)) {
+            return float4(0.02f, 0.025f, 0.035f, 1.0f);
+        }
+    }
+
     // 1. Linear downscale + optional FSR RCAS sharpening
-    float3 color = SampleWithRcas(input.uv);
+    float3 color = SampleWithRcas(deskUv);
 
     // 2. OS hardware cursor overlay compositing
     if (gCursorVisible > 0.5f && gCursorRect.z > 0.0f && gCursorRect.w > 0.0f) {
-        float2 cuv = (input.uv - gCursorRect.xy) / gCursorRect.zw;
+        float2 cuv = (deskUv - gCursorRect.xy) / gCursorRect.zw;
         if (all(cuv >= 0.0f) && all(cuv <= 1.0f)) {
             float4 cur = gCursorTex.SampleLevel(gLinearClamp, cuv, 0);
             color = lerp(color, cur.rgb, cur.a);

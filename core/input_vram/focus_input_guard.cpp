@@ -113,8 +113,10 @@ void FocusAndInputGuard::SetActivePcCapture(bool captureEnabled,
                                             const RECT& clipRect,
                                             bool applyClipCursor) {
     capturingInput_.store(captureEnabled);
-    if (captureEnabled && applyClipCursor &&
-        clipRect.right > clipRect.left && clipRect.bottom > clipRect.top) {
+    const bool validRect = (clipRect.right > clipRect.left && clipRect.bottom > clipRect.top);
+    const bool doClip = captureEnabled && applyClipCursor && validRect;
+    clipCursorApplied_.store(doClip);
+    if (doClip) {
         ClipCursor(&clipRect);
     } else {
         ClipCursor(nullptr);
@@ -123,6 +125,7 @@ void FocusAndInputGuard::SetActivePcCapture(bool captureEnabled,
 
 void FocusAndInputGuard::ForceReleaseCursor() {
     capturingInput_.store(false);
+    clipCursorApplied_.store(false);
     ClipCursor(nullptr);
 }
 
@@ -208,8 +211,12 @@ LRESULT CALLBACK FocusAndInputGuard::SubclassWndProc(HWND hwnd, UINT msg, WPARAM
             case WM_MBUTTONDOWN:
             case WM_MBUTTONUP:
             case WM_MOUSEWHEEL:
-                // Allow Ctrl+Alt+F8 through PollHotkeys()
-                return 0;
+                // Only swallow mouse/keyboard messages when cursor is actually clipped to the virtual monitor
+                // so TestHost's ImGui controls remain clickable on non-clipped fallback monitors.
+                if (self->clipCursorApplied_.load()) {
+                    return 0;
+                }
+                break;
             default:
                 break;
         }

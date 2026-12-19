@@ -24,10 +24,9 @@ void IpcServer::Stop() {
         CloseHandle(dummy);
     }
 
-    HANDLE pipe = activePipe_.exchange(INVALID_HANDLE_VALUE);
+    HANDLE pipe = activePipe_.load();
     if (pipe != INVALID_HANDLE_VALUE) {
         CancelIoEx(pipe, nullptr);
-        CloseHandle(pipe);
     }
 
     if (worker_.joinable()) {
@@ -50,7 +49,7 @@ void IpcServer::ServerThreadMain() {
     while (running_.load()) {
         HANDLE pipe = CreateNamedPipeW(
             kIpcPipeName,
-            PIPE_ACCESS_DUPLEX,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             1,
             kIpcMaxFrameBytes,
@@ -64,9 +63,25 @@ void IpcServer::ServerThreadMain() {
             continue;
         }
 
-        const BOOL connected = ConnectNamedPipe(pipe, nullptr)
-            ? TRUE
-            : (GetLastError() == ERROR_PIPE_CONNECTED);
+        HANDLE connectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        OVERLAPPED connectOv{};
+        connectOv.hEvent = connectEvent;
+
+        BOOL connected = FALSE;
+        if (ConnectNamedPipe(pipe, &connectOv)) {
+            connected = TRUE;
+        } else {
+            const DWORD err = GetLastError();
+            if (err == ERROR_PIPE_CONNECTED) {
+                connected = TRUE;
+            } else if (err == ERROR_IO_PENDING) {
+                DWORD dummyBytes = 0;
+                connected = GetOverlappedResult(pipe, &connectOv, &dummyBytes, TRUE);
+            }
+        }
+        if (connectEvent != nullptr) {
+            CloseHandle(connectEvent);
+        }
 
         if (!running_.load()) {
             CloseHandle(pipe);

@@ -8,12 +8,15 @@
 namespace santos {
 
 struct SharedTextureView {
-    ID3D12Resource* resource   = nullptr;   // DX12 shared texture (non-owning)
-    ID3D12Fence*    fence      = nullptr;   // Cross-API D3D11.4 <-> D3D12 fence (non-owning)
-    uint64_t        fenceValue = 0;         // CommandQueue::Wait target before sampling
-    uint32_t        width      = 0;
-    uint32_t        height     = 0;
-    DXGI_FORMAT     format     = DXGI_FORMAT_B8G8R8A8_UNORM;
+    ID3D12Resource* resource      = nullptr;   // DX12 shared texture (non-owning)
+    ID3D12Fence*    fence         = nullptr;   // Cross-API D3D11.4 <-> D3D12 fence (non-owning)
+    uint64_t        fenceValue    = 0;         // CommandQueue::Wait target before sampling
+    uint32_t        width         = 0;         // Raw scanout texture width
+    uint32_t        height        = 0;         // Raw scanout texture height
+    uint32_t        desktopWidth  = 0;         // Logical desktop width (after rotation)
+    uint32_t        desktopHeight = 0;         // Logical desktop height (after rotation)
+    uint32_t        rotation      = 1;         // DXGI_MODE_ROTATION (1=Id, 2=90, 3=180, 4=270)
+    DXGI_FORMAT     format        = DXGI_FORMAT_B8G8R8A8_UNORM;
 };
 
 class IVideoSource {

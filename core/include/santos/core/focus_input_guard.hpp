@@ -45,6 +45,7 @@ private:
     WNDPROC           originalWndProc_ = nullptr;
     std::atomic<bool> installed_{false};
     std::atomic<bool> capturingInput_{false};
+    std::atomic<bool> clipCursorApplied_{false};
     std::atomic<bool> xinputHooked_{false};
     bool              emergencyDownPrev_ = false;
 

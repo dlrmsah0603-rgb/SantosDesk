@@ -40,6 +40,7 @@ private:
     bool CreateD3D11DeviceAndDuplication(const DisplayTargetInfo& targetInfo);
     bool RecreateDuplication();
     bool CreateSharedResources(ID3D12Device* d3d12Device, uint32_t width, uint32_t height, DXGI_FORMAT format);
+    bool RecreateSharedTextureOnly(uint32_t width, uint32_t height, DXGI_FORMAT format);
     void UpdatePointerInfo(const DXGI_OUTDUPL_FRAME_INFO& frameInfo);
 
     ID3D12Device* d3d12Device_ = nullptr; // non-owning
@@ -59,9 +60,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Fence>     sharedFenceD3D11_;
     uint64_t                                fenceValue_ = 0;
 
-    uint32_t            width_  = 0;
-    uint32_t            height_ = 0;
-    DXGI_FORMAT         format_ = DXGI_FORMAT_B8G8R8A8_UNORM;
+    uint32_t            width_            = 0;
+    uint32_t            height_           = 0;
+    uint32_t            desktopWidth_     = 0;
+    uint32_t            desktopHeight_    = 0;
+    uint32_t            rotation_         = DXGI_MODE_ROTATION_IDENTITY;
+    bool                hasCapturedFrame_ = false;
+    DXGI_FORMAT         format_           = DXGI_FORMAT_B8G8R8A8_UNORM;
     PointerOverlayState pointerState_{};
     uint64_t            shapeRevision_ = 0;
 

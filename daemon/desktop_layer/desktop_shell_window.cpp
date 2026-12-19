@@ -4,10 +4,13 @@
 #include <nlohmann/json.hpp>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
 
@@ -38,6 +41,165 @@ std::wstring Utf8ToWide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
                         w.data(), len);
     return w;
+}
+
+std::wstring ToLowerW(std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t ch) {
+        return static_cast<wchar_t>(towlower(ch));
+    });
+    return s;
+}
+
+bool CreateShortcutLnk(const std::filesystem::path& targetPath,
+                       const std::filesystem::path& lnkPath) {
+    ComPtr<IShellLinkW> shellLink;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(shellLink.GetAddressOf())))) {
+        return false;
+    }
+
+    if (FAILED(shellLink->SetPath(targetPath.c_str()))) {
+        return false;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::is_directory(targetPath, ec)) {
+        const auto parent = targetPath.parent_path();
+        if (!parent.empty()) {
+            shellLink->SetWorkingDirectory(parent.c_str());
+        }
+    }
+
+    ComPtr<IPersistFile> persistFile;
+    if (FAILED(shellLink.As(&persistFile))) {
+        return false;
+    }
+    return SUCCEEDED(persistFile->Save(lnkPath.c_str(), TRUE));
+}
+
+bool IsIgnoredShellWindow(HWND hwnd, HWND excludeHwnd) {
+    if (!hwnd || hwnd == excludeHwnd || !IsWindowVisible(hwnd)) {
+        return true;
+    }
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0) {
+        return true;
+    }
+    wchar_t cls[128] = {};
+    if (GetClassNameW(hwnd, cls, 128) > 0) {
+        const std::wstring c = cls;
+        if (c == L"Progman" || c == L"WorkerW" ||
+            c == L"Shell_TrayWnd" || c == L"Shell_SecondaryTrayWnd") {
+            return true;
+        }
+    }
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) {
+        return true;
+    }
+    if ((rc.right - rc.left) < 120 || (rc.bottom - rc.top) < 80) {
+        return true;
+    }
+    return false;
+}
+
+std::unordered_set<HWND> SnapshotVisibleTopLevelWindows(HWND excludeHwnd) {
+    struct EnumCtx {
+        HWND excludeHwnd;
+        std::unordered_set<HWND>* set;
+    };
+    std::unordered_set<HWND> result;
+    EnumCtx ctx{excludeHwnd, &result};
+    EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lParam);
+        if (!IsIgnoredShellWindow(hwnd, c->excludeHwnd)) {
+            c->set->insert(hwnd);
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return result;
+}
+
+void ScheduleMoveNewWindowToRect(std::unordered_set<HWND> beforeWindows,
+                                 DWORD launchedPid,
+                                 RECT targetRect,
+                                 HWND shellHwnd) {
+    std::thread([before = std::move(beforeWindows), launchedPid, targetRect, shellHwnd]() {
+        struct SearchCtx {
+            const std::unordered_set<HWND>* before;
+            DWORD launchedPid;
+            HWND shellHwnd;
+            HWND bestMatch;
+            int  bestScore;
+        };
+
+        for (int attempt = 0; attempt < 60; ++attempt) {
+            Sleep(50);
+
+            SearchCtx ctx{&before, launchedPid, shellHwnd, nullptr, -1};
+            EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
+                auto* c = reinterpret_cast<SearchCtx*>(lParam);
+                if (IsIgnoredShellWindow(hwnd, c->shellHwnd)) return TRUE;
+                if (c->before->find(hwnd) != c->before->end()) return TRUE;
+
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                wchar_t cls[128] = {};
+                GetClassNameW(hwnd, cls, 128);
+                const std::wstring className = cls;
+
+                int score = 0;
+                if (c->launchedPid != 0 && pid == c->launchedPid) {
+                    score += 100;
+                }
+                if (className == L"CabinetWClass") {
+                    score += 50;
+                }
+                if ((style & (WS_CAPTION | WS_THICKFRAME)) != 0) {
+                    score += 10;
+                }
+
+                if (score > c->bestScore) {
+                    c->bestScore = score;
+                    c->bestMatch = hwnd;
+                }
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&ctx));
+
+            if (ctx.bestMatch && IsWindow(ctx.bestMatch)) {
+                HWND h = ctx.bestMatch;
+                RECT wr{};
+                if (GetWindowRect(h, &wr)) {
+                    const int cx = (wr.left + wr.right) / 2;
+                    const int cy = (wr.top + wr.bottom) / 2;
+                    const bool insideTarget =
+                        cx >= targetRect.left && cx < targetRect.right &&
+                        cy >= targetRect.top && cy < targetRect.bottom;
+                    if (!insideTarget) {
+                        if (IsZoomed(h)) {
+                            ShowWindow(h, SW_RESTORE);
+                            GetWindowRect(h, &wr);
+                        }
+                        const int targetW = targetRect.right - targetRect.left;
+                        const int targetH = targetRect.bottom - targetRect.top;
+                        const int availW = std::max<int>(480, targetW - 48);
+                        const int availH = std::max<int>(360, targetH - 80);
+                        const int curW = std::max<int>(1, wr.right - wr.left);
+                        const int curH = std::max<int>(1, wr.bottom - wr.top);
+                        const int winW = std::min(curW, availW);
+                        const int winH = std::min(curH, availH);
+                        const int dstX = targetRect.left + (targetW - winW) / 2;
+                        const int dstY = targetRect.top + std::max<int>(16, (targetH - winH) / 2);
+                        SetWindowPos(h, HWND_TOP, dstX, dstY, winW, winH,
+                                     SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+                        SetForegroundWindow(h);
+                    }
+                }
+                break;
+            }
+        }
+    }).detach();
 }
 
 void SeedReadmeShortcutIfEmpty(const std::filesystem::path& folder) {
@@ -159,6 +321,11 @@ bool DesktopShellWindow::Initialize(PowerOffCallback onPowerOff) {
     }
 
     LoadLayout();
+    if (!desktopIconsImported_) {
+        ImportWindowsDesktopIcons();
+        desktopIconsImported_ = true;
+        SaveLayout();
+    }
     StartFolderWatcher();
     SANTOS_LOG_INFO("[Shell] Initialized isolated desktop folder: %s",
                     WideToUtf8(desktopFolder_.wstring()).c_str());
@@ -175,6 +342,14 @@ void DesktopShellWindow::Shutdown() {
     }
     visible_.store(false);
     items_.clear();
+    // Release COM factories before CoUninitialize() runs in Daemon's wWinMain
+    wallpaperBitmap_.Reset();
+    renderTarget_.Reset();
+    labelFormat_.Reset();
+    watermarkFormat_.Reset();
+    dwriteFactory_.Reset();
+    d2dFactory_.Reset();
+    wicFactory_.Reset();
 }
 
 bool DesktopShellWindow::ShowOnRect(const RECT& desktopRect) {
@@ -197,9 +372,11 @@ bool DesktopShellWindow::ShowOnRect(const RECT& desktopRect) {
     return true;
 }
 
-void DesktopShellWindow::Hide() {
+void DesktopShellWindow::Hide(bool saveLayout) {
     if (!hwnd_) return;
-    SaveLayout();
+    if (saveLayout) {
+        SaveLayout();
+    }
     ShowWindow(hwnd_, SW_HIDE);
     visible_.store(false);
 }
@@ -213,6 +390,7 @@ void DesktopShellWindow::SaveLayout() {
 
     nlohmann::json j;
     j["wallpaperPath"] = WideToUtf8(wallpaperPath_);
+    j["desktopIconsImported"] = desktopIconsImported_;
     nlohmann::json positions = nlohmann::json::object();
     for (const auto& [key, pt] : savedPositions_) {
         positions[WideToUtf8(key)] = {{"x", pt.x}, {"y", pt.y}};
@@ -228,6 +406,7 @@ void DesktopShellWindow::SaveLayout() {
 void DesktopShellWindow::LoadLayout() {
     savedPositions_.clear();
     wallpaperPath_.clear();
+    desktopIconsImported_ = false;
 
     if (layoutJsonPath_.empty()) return;
     std::ifstream ifs(layoutJsonPath_);
@@ -237,6 +416,7 @@ void DesktopShellWindow::LoadLayout() {
         nlohmann::json j;
         ifs >> j;
         wallpaperPath_ = Utf8ToWide(j.value("wallpaperPath", std::string{}));
+        desktopIconsImported_ = j.value("desktopIconsImported", false);
         if (j.contains("icons") && j.at("icons").is_object()) {
             for (const auto& [k, v] : j.at("icons").items()) {
                 POINT pt{v.value("x", 24), v.value("y", 24)};
@@ -248,19 +428,98 @@ void DesktopShellWindow::LoadLayout() {
     }
 }
 
+int DesktopShellWindow::ImportWindowsDesktopIcons() {
+    if (desktopFolder_.empty()) return 0;
+
+    std::error_code ec;
+    std::filesystem::create_directories(desktopFolder_, ec);
+
+    const KNOWNFOLDERID sources[] = {FOLDERID_Desktop, FOLDERID_PublicDesktop};
+    int importedCount = 0;
+
+    for (const auto& folderId : sources) {
+        PWSTR rawPath = nullptr;
+        if (FAILED(SHGetKnownFolderPath(folderId, 0, nullptr, &rawPath)) || !rawPath) {
+            continue;
+        }
+        std::filesystem::path srcDir(rawPath);
+        CoTaskMemFree(rawPath);
+
+        const bool isUserDesktop = (folderId == FOLDERID_Desktop);
+        if (!std::filesystem::exists(srcDir, ec)) continue;
+
+        for (const auto& entry : std::filesystem::directory_iterator(srcDir, ec)) {
+            if (ec) {
+                ec.clear();
+                continue;
+            }
+            const auto& srcPath = entry.path();
+            if (srcPath == desktopFolder_) continue;
+
+            const std::wstring filename = srcPath.filename().wstring();
+            if (filename.empty() || filename[0] == L'.') continue;
+            if (ToLowerW(filename) == L"desktop.ini") continue;
+
+            const DWORD attrs = GetFileAttributesW(srcPath.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES &&
+                (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0) {
+                continue;
+            }
+
+            const std::wstring ext = ToLowerW(srcPath.extension().wstring());
+            if (ext == L".lnk" || ext == L".url" || ext == L".appref-ms") {
+                const auto dstPath = desktopFolder_ / filename;
+                if (!std::filesystem::exists(dstPath, ec)) {
+                    std::error_code copyEc;
+                    if (std::filesystem::copy_file(
+                            srcPath, dstPath,
+                            std::filesystem::copy_options::skip_existing, copyEc)) {
+                        ++importedCount;
+                    }
+                }
+            } else if (isUserDesktop) {
+                const auto lnkPath = desktopFolder_ / (filename + L".lnk");
+                if (!std::filesystem::exists(lnkPath, ec)) {
+                    if (CreateShortcutLnk(srcPath, lnkPath)) {
+                        ++importedCount;
+                    }
+                }
+            }
+        }
+    }
+
+    SANTOS_LOG_INFO("[Shell] Imported %d desktop items from Windows Desktop", importedCount);
+    return importedCount;
+}
+
 bool DesktopShellWindow::CreateRenderTarget() {
     if (renderTarget_ || !hwnd_ || !d2dFactory_) return renderTarget_ != nullptr;
 
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    const D2D1_SIZE_U size = D2D1::SizeU(
-        static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)),
-        static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
+    const UINT32 pxW = static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left));
+    const UINT32 pxH = static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top));
+    const D2D1_SIZE_U size = D2D1::SizeU(pxW, pxH);
+
+    UINT dpi = GetDpiForWindow(hwnd_);
+    if (dpi == 0) dpi = 96;
+    dpiScale_ = std::max(0.5f, static_cast<float>(dpi) / 96.0f);
+
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(),
+        static_cast<float>(dpi),
+        static_cast<float>(dpi));
 
     const HRESULT hr = d2dFactory_->CreateHwndRenderTarget(
-        D2D1::RenderTargetProperties(),
+        props,
         D2D1::HwndRenderTargetProperties(hwnd_, size),
         renderTarget_.GetAddressOf());
+    if (SUCCEEDED(hr) && renderTarget_) {
+        renderTarget_->SetDpi(static_cast<float>(dpi), static_cast<float>(dpi));
+        SANTOS_LOG_INFO("[Shell] RenderTarget created %ux%u px (DPI=%u, scale=%.2f)",
+                        pxW, pxH, dpi, dpiScale_);
+    }
     return SUCCEEDED(hr);
 }
 
@@ -320,16 +579,33 @@ ComPtr<ID2D1Bitmap> DesktopShellWindow::CreateBitmapFromIcon(HICON hIcon) {
     return d2dBmp;
 }
 
+POINT DesktopShellWindow::ClientPxToDip(int px, int py) const {
+    const float scale = std::max(0.5f, dpiScale_);
+    return POINT{
+        static_cast<LONG>(std::lround(static_cast<float>(px) / scale)),
+        static_cast<LONG>(std::lround(static_cast<float>(py) / scale))
+    };
+}
+
+SIZE DesktopShellWindow::GetClientDipSize() const {
+    RECT rc{};
+    if (hwnd_) GetClientRect(hwnd_, &rc);
+    const float scale = std::max(0.5f, dpiScale_);
+    return SIZE{
+        static_cast<LONG>(std::lround(static_cast<float>(std::max<LONG>(1, rc.right - rc.left)) / scale)),
+        static_cast<LONG>(std::lround(static_cast<float>(std::max<LONG>(1, rc.bottom - rc.top)) / scale))
+    };
+}
+
 POINT DesktopShellWindow::SnapToGrid(POINT pt) const {
     const int marginX = 24;
     const int marginY = 24;
     int col = std::max<int>(0, (static_cast<int>(pt.x) - marginX + kGridX / 2) / kGridX);
     int row = std::max<int>(0, (static_cast<int>(pt.y) - marginY + kGridY / 2) / kGridY);
 
-    RECT rc{};
-    if (hwnd_) GetClientRect(hwnd_, &rc);
-    const int maxCol = std::max(0, (static_cast<int>(rc.right) - marginX - kCellW) / kGridX);
-    const int maxRow = std::max(0, (static_cast<int>(rc.bottom) - marginY - kCellH) / kGridY);
+    const SIZE dipSz = GetClientDipSize();
+    const int maxCol = std::max(0, (static_cast<int>(dipSz.cx) - marginX - kCellW) / kGridX);
+    const int maxRow = std::max(0, (static_cast<int>(dipSz.cy) - marginY - kCellH) / kGridY);
     col = std::min(col, maxCol);
     row = std::min(row, maxRow);
 
@@ -340,16 +616,43 @@ void DesktopShellWindow::ReloadItems() {
     items_.clear();
     selectedIndex_ = -1;
 
-    RECT rc{};
-    if (hwnd_) GetClientRect(hwnd_, &rc);
-    const int maxRows = std::max(1, (static_cast<int>(rc.bottom) - 48) / kGridY);
+    const SIZE dipSz = GetClientDipSize();
+    const int maxRows = std::max(1, (static_cast<int>(dipSz.cy) - 48) / kGridY);
+    const int maxCols = std::max(1, (static_cast<int>(dipSz.cx) - 48) / kGridX);
+
+    std::vector<POINT> occupied;
+    occupied.reserve(savedPositions_.size() + 16);
+    for (const auto& [k, pt] : savedPositions_) {
+        (void)k;
+        occupied.push_back(pt);
+    }
+
+    auto isOccupied = [&](POINT candidate) -> bool {
+        for (const auto& o : occupied) {
+            if (std::abs(o.x - candidate.x) < (kGridX / 2) &&
+                std::abs(o.y - candidate.y) < (kGridY / 2)) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     int autoIndex = 0;
     auto nextAutoPos = [&]() -> POINT {
-        const int col = autoIndex / maxRows;
-        const int row = autoIndex % maxRows;
-        ++autoIndex;
-        return POINT{24 + col * kGridX, 24 + row * kGridY};
+        const int totalCells = maxRows * maxCols;
+        for (int tries = 0; tries < totalCells + 64; ++tries) {
+            const int col = (autoIndex / maxRows) % std::max(1, maxCols);
+            const int row = autoIndex % maxRows;
+            ++autoIndex;
+            const POINT candidate{24 + col * kGridX, 24 + row * kGridY};
+            if (!isOccupied(candidate)) {
+                occupied.push_back(candidate);
+                return candidate;
+            }
+        }
+        const POINT fallback{24, 24};
+        occupied.push_back(fallback);
+        return fallback;
     };
 
     // Always pin built-in "⏻ PC 끄기 (게임 복귀)" icon first to prevent OS shutdown misclicks
@@ -359,7 +662,6 @@ void DesktopShellWindow::ReloadItems() {
     powerOff.isPowerOff = true;
     auto posIt = savedPositions_.find(powerOff.key);
     powerOff.position = (posIt != savedPositions_.end()) ? posIt->second : nextAutoPos();
-    if (posIt != savedPositions_.end()) ++autoIndex;
     items_.push_back(std::move(powerOff));
 
     // Enumerate only %USERPROFILE%\SantosDesk_Desktop
@@ -511,6 +813,50 @@ int DesktopShellWindow::HitTestItem(int x, int y) const {
     return -1;
 }
 
+void DesktopShellWindow::LaunchAndPlaceOnMonitor(const std::wstring& file,
+                                                 const std::wstring& params,
+                                                 const std::wstring& verb) {
+    const bool relocate =
+        visible_.load() &&
+        currentRect_.right > currentRect_.left &&
+        currentRect_.bottom > currentRect_.top;
+
+    std::unordered_set<HWND> beforeWindows;
+    if (relocate) {
+        beforeWindows = SnapshotVisibleTopLevelWindows(hwnd_);
+    }
+
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = verb.empty() ? L"open" : verb.c_str();
+    sei.lpFile = file.c_str();
+    sei.lpParameters = params.empty() ? nullptr : params.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+
+    if (!ShellExecuteExW(&sei)) {
+        SANTOS_LOG_WARN("[Shell] ShellExecuteExW failed for %s (err=%lu)",
+                        WideToUtf8(file).c_str(), GetLastError());
+        return;
+    }
+
+    DWORD launchedPid = 0;
+    if (sei.hProcess) {
+        launchedPid = GetProcessId(sei.hProcess);
+        CloseHandle(sei.hProcess);
+    }
+
+    if (relocate) {
+        ScheduleMoveNewWindowToRect(std::move(beforeWindows), launchedPid, currentRect_, hwnd_);
+    }
+}
+
+void DesktopShellWindow::OpenDesktopFolder() {
+    if (desktopFolder_.empty()) return;
+    const std::wstring params = L"/n,\"" + desktopFolder_.wstring() + L"\"";
+    LaunchAndPlaceOnMonitor(L"explorer.exe", params, L"open");
+}
+
 void DesktopShellWindow::LaunchItem(const DesktopIconItem& item) {
     if (item.isPowerOff) {
         SANTOS_LOG_INFO("[Shell] Power Off icon triggered -> returning to game");
@@ -520,15 +866,7 @@ void DesktopShellWindow::LaunchItem(const DesktopIconItem& item) {
         return;
     }
 
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof(sei);
-    sei.lpVerb = L"open";
-    sei.lpFile = item.fullPath.c_str();
-    sei.nShow = SW_SHOWNORMAL;
-    if (!ShellExecuteExW(&sei)) {
-        SANTOS_LOG_WARN("[Shell] ShellExecuteExW failed for %s (err=%lu)",
-                        WideToUtf8(item.fullPath.wstring()).c_str(), GetLastError());
-    }
+    LaunchAndPlaceOnMonitor(item.fullPath.wstring(), L"", L"open");
 }
 
 LRESULT CALLBACK DesktopShellWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -571,9 +909,21 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 renderTarget_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
             }
             return 0;
+        case WM_DPICHANGED: {
+            const UINT newDpi = HIWORD(wParam);
+            if (newDpi > 0) {
+                dpiScale_ = std::max(0.5f, static_cast<float>(newDpi) / 96.0f);
+                if (renderTarget_) {
+                    renderTarget_->SetDpi(static_cast<float>(newDpi), static_cast<float>(newDpi));
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
         case WM_LBUTTONDOWN: {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
+            const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            const int x = dip.x;
+            const int y = dip.y;
             const int hit = HitTestItem(x, y);
             selectedIndex_ = hit;
             if (hit >= 0) {
@@ -588,9 +938,8 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
         case WM_MOUSEMOVE: {
             if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items_.size())) {
-                const int x = GET_X_LPARAM(lParam);
-                const int y = GET_Y_LPARAM(lParam);
-                items_[dragIndex_].position = {x - dragOffset_.x, y - dragOffset_.y};
+                const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                items_[dragIndex_].position = {dip.x - dragOffset_.x, dip.y - dragOffset_.y};
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -598,10 +947,9 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_LBUTTONUP: {
             if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items_.size())) {
                 ReleaseCapture();
-                const int x = GET_X_LPARAM(lParam);
-                const int y = GET_Y_LPARAM(lParam);
-                const int dx = std::abs(x - dragStartPt_.x);
-                const int dy = std::abs(y - dragStartPt_.y);
+                const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                const int dx = std::abs(dip.x - dragStartPt_.x);
+                const int dy = std::abs(dip.y - dragStartPt_.y);
                 if (dx > 6 || dy > 6) {
                     items_[dragIndex_].position = SnapToGrid(items_[dragIndex_].position);
                     SaveLayout();
@@ -613,11 +961,48 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_LBUTTONDBLCLK: {
-            const int x = GET_X_LPARAM(lParam);
-            const int y = GET_Y_LPARAM(lParam);
-            const int hit = HitTestItem(x, y);
+            const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            const int hit = HitTestItem(dip.x, dip.y);
             if (hit >= 0) {
                 LaunchItem(items_[hit]);
+            }
+            return 0;
+        }
+        case WM_KEYDOWN:
+            if (wParam == VK_ESCAPE) {
+                SANTOS_LOG_INFO("[Shell] Escape key pressed -> returning to game");
+                if (onPowerOff_) {
+                    onPowerOff_();
+                }
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        case WM_RBUTTONUP: {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ClientToScreen(hwnd, &pt);
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                AppendMenuW(menu, MF_STRING, 1, L"⏻ PC 끄기 (게임 복귀)");
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 2, L"바탕화면 폴더 열기");
+                AppendMenuW(menu, MF_STRING, 3, L"기존 바탕화면 아이콘 가져오기");
+                AppendMenuW(menu, MF_STRING, 4, L"아이콘 새로고침");
+                SetForegroundWindow(hwnd);
+                const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                DestroyMenu(menu);
+                if (cmd == 1) {
+                    if (onPowerOff_) onPowerOff_();
+                } else if (cmd == 2) {
+                    OpenDesktopFolder();
+                } else if (cmd == 3) {
+                    ImportWindowsDesktopIcons();
+                    ReloadItems();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (cmd == 4) {
+                    ReloadItems();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
             }
             return 0;
         }

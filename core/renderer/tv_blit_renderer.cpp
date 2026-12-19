@@ -26,7 +26,8 @@ struct alignas(16) BlitConstants {
     float hdrPaperWhiteNits;
     float cursorRect[4];
     float cursorVisible;
-    float pad[3];
+    float rotation;
+    float pad[2];
 };
 
 struct alignas(16) AnimConstants {
@@ -366,6 +367,19 @@ bool TvBlitRenderer::CreateDummyTexture() {
     return true;
 }
 
+void TvBlitRenderer::ClearBoundSource() {
+    if (device_ && srvHeap_ && dummyTex_) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1;
+        device_->CreateShaderResourceView(dummyTex_.Get(), &srv, srvHeap_->GetCPUDescriptorHandleForHeapStart());
+    }
+    boundSourceResource_ = nullptr;
+    boundSourceFormat_ = DXGI_FORMAT_UNKNOWN;
+}
+
 void TvBlitRenderer::UpdateSourceSrvIfNeeded(const SharedTextureView& view) {
     if (!view.resource) return;
     if (boundSourceResource_ == view.resource && boundSourceFormat_ == view.format) {
@@ -586,8 +600,10 @@ void TvBlitRenderer::RenderToTvFbo(ID3D12GraphicsCommandList* cmdList,
 
     if (hasLiveSource) {
         BlitConstants cb{};
-        const float srcW = static_cast<float>(std::max(1u, sourceView->width));
-        const float srcH = static_cast<float>(std::max(1u, sourceView->height));
+        const uint32_t logicalW = sourceView->desktopWidth > 0 ? sourceView->desktopWidth : sourceView->width;
+        const uint32_t logicalH = sourceView->desktopHeight > 0 ? sourceView->desktopHeight : sourceView->height;
+        const float srcW = static_cast<float>(std::max(1u, logicalW));
+        const float srcH = static_cast<float>(std::max(1u, logicalH));
         cb.sourceSize[0] = srcW;
         cb.sourceSize[1] = srcH;
         cb.targetSize[0] = static_cast<float>(target.width);
@@ -596,6 +612,7 @@ void TvBlitRenderer::RenderToTvFbo(ID3D12GraphicsCommandList* cmdList,
         cb.rcasSharpness = config.rcasSharpness;
         cb.hdrOutput = config.hdrOutput ? 1.0f : 0.0f;
         cb.hdrPaperWhiteNits = config.hdrPaperWhiteNits;
+        cb.rotation = static_cast<float>(sourceView->rotation);
 
         if (pointerState && pointerState->visible && cursorTexW_ > 0 && cursorTexH_ > 0) {
             cb.cursorVisible = 1.0f;

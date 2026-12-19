@@ -183,29 +183,73 @@ inline void from_json(const nlohmann::json& j, IpcEnvelope& env) {
 namespace ipc_detail {
 
 inline bool WriteExact(HANDLE pipe, const void* data, DWORD totalBytes) {
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ev == nullptr) {
+        return false;
+    }
     const uint8_t* ptr = static_cast<const uint8_t*>(data);
     DWORD writtenTotal = 0;
+    bool ok = true;
     while (writtenTotal < totalBytes) {
+        ResetEvent(ev);
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
         DWORD written = 0;
-        if (!WriteFile(pipe, ptr + writtenTotal, totalBytes - writtenTotal, &written, nullptr) || written == 0) {
-            return false;
+        const BOOL started = WriteFile(pipe, ptr + writtenTotal, totalBytes - writtenTotal, &written, &ov);
+        if (!started) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) {
+                ok = false;
+                break;
+            }
+            if (!GetOverlappedResult(pipe, &ov, &written, TRUE)) {
+                ok = false;
+                break;
+            }
+        }
+        if (written == 0) {
+            ok = false;
+            break;
         }
         writtenTotal += written;
     }
-    return true;
+    CloseHandle(ev);
+    return ok;
 }
 
 inline bool ReadExact(HANDLE pipe, void* data, DWORD totalBytes) {
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ev == nullptr) {
+        return false;
+    }
     uint8_t* ptr = static_cast<uint8_t*>(data);
     DWORD readTotal = 0;
+    bool ok = true;
     while (readTotal < totalBytes) {
+        ResetEvent(ev);
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
         DWORD bytesRead = 0;
-        if (!ReadFile(pipe, ptr + readTotal, totalBytes - readTotal, &bytesRead, nullptr) || bytesRead == 0) {
-            return false;
+        const BOOL started = ReadFile(pipe, ptr + readTotal, totalBytes - readTotal, &bytesRead, &ov);
+        if (!started) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) {
+                ok = false;
+                break;
+            }
+            if (!GetOverlappedResult(pipe, &ov, &bytesRead, TRUE)) {
+                ok = false;
+                break;
+            }
+        }
+        if (bytesRead == 0) {
+            ok = false;
+            break;
         }
         readTotal += bytesRead;
     }
-    return true;
+    CloseHandle(ev);
+    return ok;
 }
 
 } // namespace ipc_detail

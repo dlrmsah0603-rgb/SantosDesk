@@ -27,20 +27,28 @@ bool DesktopDuplicationSource::Initialize(ID3D12Device* d3d12Device,
 
     DXGI_OUTDUPL_DESC dd{};
     duplication_->GetDesc(&dd);
-    const uint32_t w = dd.ModeDesc.Width > 0 ? dd.ModeDesc.Width : 1920;
-    const uint32_t h = dd.ModeDesc.Height > 0 ? dd.ModeDesc.Height : 1080;
+    rotation_ = (dd.Rotation == DXGI_MODE_ROTATION_UNSPECIFIED)
+        ? static_cast<uint32_t>(DXGI_MODE_ROTATION_IDENTITY)
+        : static_cast<uint32_t>(dd.Rotation);
+    desktopWidth_ = dd.ModeDesc.Width > 0 ? dd.ModeDesc.Width : 1920;
+    desktopHeight_ = dd.ModeDesc.Height > 0 ? dd.ModeDesc.Height : 1080;
+    const bool swapped = (rotation_ == DXGI_MODE_ROTATION_ROTATE90 || rotation_ == DXGI_MODE_ROTATION_ROTATE270);
+    const uint32_t texW = swapped ? desktopHeight_ : desktopWidth_;
+    const uint32_t texH = swapped ? desktopWidth_ : desktopHeight_;
     const DXGI_FORMAT fmt = dd.ModeDesc.Format != DXGI_FORMAT_UNKNOWN
         ? dd.ModeDesc.Format
         : DXGI_FORMAT_B8G8R8A8_UNORM;
 
-    if (!CreateSharedResources(d3d12Device, w, h, fmt)) {
+    if (!CreateSharedResources(d3d12Device, texW, texH, fmt)) {
         Shutdown();
         return false;
     }
 
+    hasCapturedFrame_ = false;
     initialized_.store(true);
-    SANTOS_LOG_INFO("[DupSource] Initialized zero-copy bridge %ux%u fmt=%u (virtual=%d fallback=%d)",
-                    w, h, static_cast<unsigned>(fmt), targetInfo.isVirtual ? 1 : 0, targetInfo.isFallback ? 1 : 0);
+    SANTOS_LOG_INFO("[DupSource] Initialized zero-copy bridge desktop=%ux%u tex=%ux%u rot=%u fmt=%u (virtual=%d fallback=%d)",
+                    desktopWidth_, desktopHeight_, texW, texH, rotation_, static_cast<unsigned>(fmt),
+                    targetInfo.isVirtual ? 1 : 0, targetInfo.isFallback ? 1 : 0);
     return true;
 }
 
@@ -62,6 +70,10 @@ void DesktopDuplicationSource::Shutdown() {
     fenceValue_ = 0;
     width_ = 0;
     height_ = 0;
+    desktopWidth_ = 0;
+    desktopHeight_ = 0;
+    rotation_ = DXGI_MODE_ROTATION_IDENTITY;
+    hasCapturedFrame_ = false;
     pointerState_ = {};
 }
 
@@ -95,9 +107,17 @@ bool DesktopDuplicationSource::CreateD3D11DeviceAndDuplication(const DisplayTarg
 
     // Fallback to first adapter with an attached output
     if (!matchedAdapter || !matchedOutput) {
-        factory->EnumAdapters1(0, &matchedAdapter);
-        if (matchedAdapter) {
-            matchedAdapter->EnumOutputs(0, &matchedOutput);
+        matchedAdapter.Reset();
+        matchedOutput.Reset();
+        ComPtr<IDXGIAdapter1> candidate;
+        for (UINT a = 0; factory->EnumAdapters1(a, &candidate) != DXGI_ERROR_NOT_FOUND; ++a) {
+            ComPtr<IDXGIOutput> out0;
+            if (SUCCEEDED(candidate->EnumOutputs(0, &out0))) {
+                matchedAdapter = candidate;
+                matchedOutput = out0;
+                break;
+            }
+            candidate.Reset();
         }
     }
 
@@ -105,6 +125,13 @@ bool DesktopDuplicationSource::CreateD3D11DeviceAndDuplication(const DisplayTarg
         SANTOS_LOG_ERR("[DupSource] No matching DXGI adapter/output found");
         return false;
     }
+
+    DXGI_ADAPTER_DESC1 chosenAd{};
+    matchedAdapter->GetDesc1(&chosenAd);
+    DXGI_OUTPUT_DESC chosenOut{};
+    matchedOutput->GetDesc(&chosenOut);
+    SANTOS_LOG_INFO("[DupSource] Using adapter='%ls' output='%ls' idx=%u",
+                    chosenAd.Description, chosenOut.DeviceName, targetInfo.outputIndex);
 
     const D3D_FEATURE_LEVEL featureLevels[] = {
         D3D_FEATURE_LEVEL_11_1,
@@ -148,15 +175,14 @@ bool DesktopDuplicationSource::RecreateDuplication() {
     return true;
 }
 
-bool DesktopDuplicationSource::CreateSharedResources(ID3D12Device* d3d12Device,
-                                                     uint32_t width,
-                                                     uint32_t height,
-                                                     DXGI_FORMAT format) {
-    width_ = width;
-    height_ = height;
-    format_ = format;
+bool DesktopDuplicationSource::RecreateSharedTextureOnly(uint32_t width,
+                                                         uint32_t height,
+                                                         DXGI_FORMAT format) {
+    if (!d3d11Device_ || !d3d12Device_ || width == 0 || height == 0) {
+        return false;
+    }
 
-    // 1. D3D11 shared texture with NT handle (NO keyed mutex when synchronizing with shared Fence!)
+    ComPtr<ID3D11Texture2D> newTexD3D11;
     D3D11_TEXTURE2D_DESC td{};
     td.Width = width;
     td.Height = height;
@@ -168,33 +194,53 @@ bool DesktopDuplicationSource::CreateSharedResources(ID3D12Device* d3d12Device,
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     td.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
-    HRESULT hr = d3d11Device_->CreateTexture2D(&td, nullptr, sharedTexD3D11_.GetAddressOf());
+    HRESULT hr = d3d11Device_->CreateTexture2D(&td, nullptr, newTexD3D11.GetAddressOf());
     if (FAILED(hr)) {
-        SANTOS_LOG_ERR("[DupSource] CreateTexture2D(shared) failed: 0x%08X", static_cast<unsigned>(hr));
+        SANTOS_LOG_ERR("[DupSource] CreateTexture2D(shared %ux%u fmt=%u) failed: 0x%08X",
+                       width, height, static_cast<unsigned>(format), static_cast<unsigned>(hr));
         return false;
     }
 
     ComPtr<IDXGIResource1> dxgiRes;
-    if (FAILED(sharedTexD3D11_.As(&dxgiRes))) {
+    if (FAILED(newTexD3D11.As(&dxgiRes))) {
         return false;
     }
 
     HANDLE texHandle = nullptr;
-    hr = dxgiRes->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &texHandle);
+    hr = dxgiRes->CreateSharedHandle(
+        nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &texHandle);
     if (FAILED(hr) || !texHandle) {
         SANTOS_LOG_ERR("[DupSource] CreateSharedHandle(tex) failed: 0x%08X", static_cast<unsigned>(hr));
         return false;
     }
 
-    hr = d3d12Device->OpenSharedHandle(texHandle, IID_PPV_ARGS(sharedTexD3D12_.GetAddressOf()));
+    ComPtr<ID3D12Resource> newTexD3D12;
+    hr = d3d12Device_->OpenSharedHandle(texHandle, IID_PPV_ARGS(newTexD3D12.GetAddressOf()));
     CloseHandle(texHandle);
     if (FAILED(hr)) {
         SANTOS_LOG_ERR("[DupSource] DX12 OpenSharedHandle(tex) failed: 0x%08X", static_cast<unsigned>(hr));
         return false;
     }
 
+    sharedTexD3D11_ = std::move(newTexD3D11);
+    sharedTexD3D12_ = std::move(newTexD3D12);
+    width_ = width;
+    height_ = height;
+    format_ = format;
+    return true;
+}
+
+bool DesktopDuplicationSource::CreateSharedResources(ID3D12Device* d3d12Device,
+                                                     uint32_t width,
+                                                     uint32_t height,
+                                                     DXGI_FORMAT format) {
+    // 1. D3D11 shared texture with NT handle (NO keyed mutex when synchronizing with shared Fence!)
+    if (!RecreateSharedTextureOnly(width, height, format)) {
+        return false;
+    }
+
     // 2. Shared DX12 <-> D3D11.4 Fence
-    hr = d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(sharedFenceD3D12_.GetAddressOf()));
+    HRESULT hr = d3d12Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(sharedFenceD3D12_.GetAddressOf()));
     if (FAILED(hr)) {
         SANTOS_LOG_ERR("[DupSource] DX12 CreateFence(SHARED) failed: 0x%08X", static_cast<unsigned>(hr));
         return false;
@@ -274,14 +320,26 @@ bool DesktopDuplicationSource::UpdateFrame(uint32_t timeoutMs) {
     UpdatePointerInfo(frameInfo);
 
     bool produced = false;
-    if (desktopRes) {
+    if (desktopRes && (frameInfo.LastPresentTime.QuadPart > 0 || !hasCapturedFrame_)) {
         ComPtr<ID3D11Texture2D> desktopTex;
         if (SUCCEEDED(desktopRes.As(&desktopTex))) {
-            d3d11Context_->CopyResource(sharedTexD3D11_.Get(), desktopTex.Get());
-            const uint64_t nextVal = ++fenceValue_;
-            d3d11Context4_->Signal(sharedFenceD3D11_.Get(), nextVal);
-            d3d11Context_->Flush();
-            produced = true;
+            D3D11_TEXTURE2D_DESC srcDesc{};
+            desktopTex->GetDesc(&srcDesc);
+            bool sizeOk = (srcDesc.Width == width_ && srcDesc.Height == height_ && srcDesc.Format == format_);
+            if (!sizeOk) {
+                SANTOS_LOG_WARN("[DupSource] Frame desc mismatch (got %ux%u fmt=%u, expected %ux%u fmt=%u); recreating shared tex",
+                                srcDesc.Width, srcDesc.Height, static_cast<unsigned>(srcDesc.Format),
+                                width_, height_, static_cast<unsigned>(format_));
+                sizeOk = RecreateSharedTextureOnly(srcDesc.Width, srcDesc.Height, srcDesc.Format);
+            }
+            if (sizeOk) {
+                d3d11Context_->CopyResource(sharedTexD3D11_.Get(), desktopTex.Get());
+                const uint64_t nextVal = ++fenceValue_;
+                d3d11Context4_->Signal(sharedFenceD3D11_.Get(), nextVal);
+                d3d11Context_->Flush();
+                hasCapturedFrame_ = true;
+                produced = true;
+            }
         }
     }
 
@@ -301,6 +359,9 @@ SharedTextureView DesktopDuplicationSource::GetSourceTexture() const {
     view.fenceValue = fenceValue_;
     view.width = width_;
     view.height = height_;
+    view.desktopWidth = desktopWidth_;
+    view.desktopHeight = desktopHeight_;
+    view.rotation = rotation_;
     view.format = format_;
     return view;
 }

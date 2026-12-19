@@ -83,7 +83,9 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
     <div class="btns">
       <button class="btn-danger" onclick="sendAction('power_off')">⏻ PC 끄기 (게임 복귀)</button>
       <button class="btn-sec" onclick="sendAction('emergency_release')">비상 커서 해제 (Ctrl+Alt+F8)</button>
+      <button class="btn-sec" onclick="quitDaemon()">데몬 종료 (Quit Daemon)</button>
     </div>
+    <div class="sub" id="action-status" style="margin-top:8px;margin-bottom:0;"></div>
   </div>
 </div>
 <script>
@@ -127,7 +129,19 @@ async function pushConfig() {
   }
 }
 async function sendAction(action) {
-  await fetch('/api/action', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action}) });
+  try {
+    await fetch('/api/action', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action}) });
+    const st = $('action-status');
+    if (st) st.textContent = `Action sent: ${action}`;
+  } catch (e) {
+    const st = $('action-status');
+    if (st) st.textContent = `Action failed: ${e}`;
+  }
+}
+async function quitDaemon() {
+  await sendAction('quit_daemon');
+  const st = $('action-status');
+  if (st) st.textContent = '데몬 종료 요청을 보냈습니다.';
 }
 ['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback'].forEach(id => {
   $(id).addEventListener('input', pushConfig);
