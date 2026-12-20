@@ -232,8 +232,10 @@ DesktopShellWindow::~DesktopShellWindow() {
     }
 }
 
-bool DesktopShellWindow::Initialize(PowerOffCallback onPowerOff) {
+bool DesktopShellWindow::Initialize(PowerOffCallback onPowerOff,
+                                    WallpaperChangedCallback onWallpaperChanged) {
     onPowerOff_ = std::move(onPowerOff);
+    onWallpaperChanged_ = std::move(onWallpaperChanged);
 
     // 1. Resolve isolated desktop folder (%USERPROFILE%\SantosDesk_Desktop)
     PWSTR profileDir = nullptr;
@@ -352,13 +354,31 @@ void DesktopShellWindow::Shutdown() {
     wicFactory_.Reset();
 }
 
+RECT DesktopShellWindow::ResolveBoundsForPolicy(const RECT& monitorRect, bool coverTaskbar) {
+    if (coverTaskbar) {
+        return monitorRect;
+    }
+    HMONITOR hMon = MonitorFromRect(&monitorRect, MONITOR_DEFAULTTONEAREST);
+    if (hMon) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi) &&
+            mi.rcWork.right > mi.rcWork.left &&
+            mi.rcWork.bottom > mi.rcWork.top) {
+            return mi.rcWork;
+        }
+    }
+    return monitorRect;
+}
+
 bool DesktopShellWindow::ShowOnRect(const RECT& desktopRect) {
     if (!hwnd_) return false;
-    currentRect_ = desktopRect;
-    const int w = std::max<int>(320, desktopRect.right - desktopRect.left);
-    const int h = std::max<int>(240, desktopRect.bottom - desktopRect.top);
+    monitorRect_ = desktopRect;
+    currentRect_ = ResolveBoundsForPolicy(monitorRect_, coverTaskbar_);
+    const int w = std::max<int>(320, currentRect_.right - currentRect_.left);
+    const int h = std::max<int>(240, currentRect_.bottom - currentRect_.top);
 
-    SetWindowPos(hwnd_, HWND_BOTTOM, desktopRect.left, desktopRect.top, w, h,
+    SetWindowPos(hwnd_, HWND_BOTTOM, currentRect_.left, currentRect_.top, w, h,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     visible_.store(true);
 
@@ -367,9 +387,136 @@ bool DesktopShellWindow::ShowOnRect(const RECT& desktopRect) {
     LoadWallpaper();
     ReloadItems();
     InvalidateRect(hwnd_, nullptr, FALSE);
-    SANTOS_LOG_INFO("[Shell] Displayed at (%ld,%ld) %dx%d [HWND_BOTTOM]",
-                    desktopRect.left, desktopRect.top, w, h);
+    SANTOS_LOG_INFO("[Shell] Displayed at (%ld,%ld) %dx%d [HWND_BOTTOM, coverTaskbar=%d]",
+                    currentRect_.left, currentRect_.top, w, h, coverTaskbar_ ? 1 : 0);
     return true;
+}
+
+void DesktopShellWindow::SetCoverTaskbar(bool cover) {
+    coverTaskbar_ = cover;
+    if (!hwnd_ || !visible_.load()) return;
+    if (monitorRect_.right <= monitorRect_.left || monitorRect_.bottom <= monitorRect_.top) return;
+
+    currentRect_ = ResolveBoundsForPolicy(monitorRect_, coverTaskbar_);
+    const int w = std::max<int>(320, currentRect_.right - currentRect_.left);
+    const int h = std::max<int>(240, currentRect_.bottom - currentRect_.top);
+    SetWindowPos(hwnd_, HWND_BOTTOM, currentRect_.left, currentRect_.top, w, h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    SANTOS_LOG_INFO("[Shell] Taskbar policy updated -> (%ld,%ld) %dx%d [coverTaskbar=%d]",
+                    currentRect_.left, currentRect_.top, w, h, coverTaskbar_ ? 1 : 0);
+}
+
+void DesktopShellWindow::SetWallpaperPath(const std::wstring& path, bool notifyCallback) {
+    wallpaperPath_ = path;
+    LoadWallpaper();
+    SaveLayout();
+    if (hwnd_ && visible_.load()) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+    if (notifyCallback && onWallpaperChanged_) {
+        onWallpaperChanged_(wallpaperPath_);
+    }
+}
+
+bool DesktopShellWindow::ChooseWallpaperDialog() {
+    ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(dialog.GetAddressOf())))) {
+        SANTOS_LOG_WARN("[Shell] CoCreateInstance(CLSID_FileOpenDialog) failed");
+        return false;
+    }
+
+    DWORD opts = 0;
+    if (SUCCEEDED(dialog->GetOptions(&opts))) {
+        dialog->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    }
+
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.webp)", L"*.png;*.jpg;*.jpeg;*.bmp;*.webp"},
+        {L"All Files (*.*)", L"*.*"}
+    };
+    dialog->SetFileTypes(ARRAYSIZE(filters), filters);
+    dialog->SetTitle(L"SantosDesk 배경화면 선택");
+
+    const HRESULT hr = dialog->Show(nullptr);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    ComPtr<IShellItem> item;
+    if (FAILED(dialog->GetResult(item.GetAddressOf())) || !item) {
+        return false;
+    }
+
+    PWSTR filePath = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &filePath)) || !filePath) {
+        return false;
+    }
+    std::wstring chosen = filePath;
+    CoTaskMemFree(filePath);
+
+    SANTOS_LOG_INFO("[Shell] Wallpaper selected: %s", WideToUtf8(chosen).c_str());
+    SetWallpaperPath(chosen, true);
+    return true;
+}
+
+int DesktopShellWindow::DeleteSelectedItems() {
+    if (desktopFolder_.empty() || selectedIndices_.empty()) return 0;
+
+    std::error_code ec;
+    const std::wstring normDesktop = ToLowerW(std::filesystem::weakly_canonical(desktopFolder_, ec).wstring());
+    if (normDesktop.empty()) return 0;
+
+    std::vector<std::wstring> pathsToDelete;
+    std::vector<std::wstring> keysToErase;
+    for (int idx : selectedIndices_) {
+        if (idx < 0 || idx >= static_cast<int>(items_.size())) continue;
+        const auto& item = items_[static_cast<size_t>(idx)];
+        if (item.isPowerOff || item.fullPath.empty()) continue;
+
+        const std::wstring normParent = ToLowerW(
+            std::filesystem::weakly_canonical(item.fullPath.parent_path(), ec).wstring());
+        if (normParent != normDesktop) {
+            SANTOS_LOG_WARN("[Shell] Refusing to delete path outside isolated desktop: %s",
+                            WideToUtf8(item.fullPath.wstring()).c_str());
+            continue;
+        }
+        pathsToDelete.push_back(item.fullPath.wstring());
+        keysToErase.push_back(item.key);
+    }
+
+    if (pathsToDelete.empty()) return 0;
+
+    // SHFileOperationW requires a double-null-terminated string list
+    std::wstring multiSz;
+    for (const auto& p : pathsToDelete) {
+        multiSz += p;
+        multiSz.push_back(L'\0');
+    }
+    multiSz.push_back(L'\0');
+
+    SHFILEOPSTRUCTW op{};
+    op.hwnd = hwnd_;
+    op.wFunc = FO_DELETE;
+    op.pFrom = multiSz.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+
+    const int rc = SHFileOperationW(&op);
+    if (rc != 0 || op.fAnyOperationsAborted) {
+        SANTOS_LOG_WARN("[Shell] SHFileOperationW(FO_DELETE) returned %d (aborted=%d)",
+                        rc, op.fAnyOperationsAborted ? 1 : 0);
+        return 0;
+    }
+
+    for (const auto& key : keysToErase) {
+        savedPositions_.erase(key);
+    }
+    SaveLayout();
+    ReloadItems();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    SANTOS_LOG_INFO("[Shell] Moved %zu selected item(s) to Recycle Bin", pathsToDelete.size());
+    return static_cast<int>(pathsToDelete.size());
 }
 
 void DesktopShellWindow::Hide(bool saveLayout) {
@@ -614,7 +761,12 @@ POINT DesktopShellWindow::SnapToGrid(POINT pt) const {
 
 void DesktopShellWindow::ReloadItems() {
     items_.clear();
-    selectedIndex_ = -1;
+    selectedIndices_.clear();
+    dragging_ = false;
+    dragIndex_ = -1;
+    dragInitialPositions_.clear();
+    marqueeSelecting_ = false;
+    marqueeBaseSelection_.clear();
 
     const SIZE dipSz = GetClientDipSize();
     const int maxRows = std::max(1, (static_cast<int>(dipSz.cy) - 48) / kGridY);
@@ -698,11 +850,26 @@ void DesktopShellWindow::Render() {
     renderTarget_->BeginDraw();
     const D2D1_SIZE_F sz = renderTarget_->GetSize();
 
-    // Background: WIC wallpaper or sleek dark slate gradient
+    // Background: WIC wallpaper (aspect-fill center-crop) or sleek dark slate gradient
     if (wallpaperBitmap_) {
+        const D2D1_SIZE_F bmpSz = wallpaperBitmap_->GetSize();
+        D2D1_RECT_F srcRect = D2D1::RectF(0.0f, 0.0f, bmpSz.width, bmpSz.height);
+        if (bmpSz.width > 0.0f && bmpSz.height > 0.0f && sz.width > 0.0f && sz.height > 0.0f) {
+            const float dstAspect = sz.width / sz.height;
+            const float srcAspect = bmpSz.width / bmpSz.height;
+            if (srcAspect > dstAspect) {
+                const float cropW = bmpSz.height * dstAspect;
+                const float offsetX = (bmpSz.width - cropW) * 0.5f;
+                srcRect = D2D1::RectF(offsetX, 0.0f, offsetX + cropW, bmpSz.height);
+            } else {
+                const float cropH = bmpSz.width / dstAspect;
+                const float offsetY = (bmpSz.height - cropH) * 0.5f;
+                srcRect = D2D1::RectF(0.0f, offsetY, bmpSz.width, offsetY + cropH);
+            }
+        }
         renderTarget_->DrawBitmap(
-            wallpaperBitmap_.Get(), D2D1::RectF(0, 0, sz.width, sz.height),
-            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            wallpaperBitmap_.Get(), D2D1::RectF(0.0f, 0.0f, sz.width, sz.height),
+            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, srcRect);
     } else {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0] = {0.0f, D2D1::ColorF(0x0F172A)};
@@ -743,7 +910,7 @@ void DesktopShellWindow::Render() {
         const float y = static_cast<float>(item.position.y);
         const D2D1_RECT_F cell = D2D1::RectF(x, y, x + kCellW, y + kCellH);
 
-        if (static_cast<int>(i) == selectedIndex_) {
+        if (selectedIndices_.find(static_cast<int>(i)) != selectedIndices_.end()) {
             const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(cell, 8.0f, 8.0f);
             renderTarget_->FillRoundedRectangle(rr, selBrush.Get());
             renderTarget_->DrawRoundedRectangle(rr, selBorderBrush.Get(), 1.5f);
@@ -786,6 +953,17 @@ void DesktopShellWindow::Render() {
                                     static_cast<UINT32>(item.displayName.size()),
                                     labelFormat_.Get(), textRc, textBrush.Get());
         }
+    }
+
+    // Rubberband marquee selection rectangle
+    if (marqueeSelecting_) {
+        const float left   = static_cast<float>(std::min(marqueeStartDip_.x, marqueeCurrentDip_.x));
+        const float top    = static_cast<float>(std::min(marqueeStartDip_.y, marqueeCurrentDip_.y));
+        const float right  = static_cast<float>(std::max(marqueeStartDip_.x, marqueeCurrentDip_.x));
+        const float bottom = static_cast<float>(std::max(marqueeStartDip_.y, marqueeCurrentDip_.y));
+        const D2D1_RECT_F marq = D2D1::RectF(left, top, right, bottom);
+        renderTarget_->FillRectangle(marq, selBrush.Get());
+        renderTarget_->DrawRectangle(marq, selBorderBrush.Get(), 1.2f);
     }
 
     // Subtle bottom-right watermark
@@ -921,50 +1099,128 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_LBUTTONDOWN: {
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+
             const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-            const int x = dip.x;
-            const int y = dip.y;
-            const int hit = HitTestItem(x, y);
-            selectedIndex_ = hit;
+            const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const int hit = HitTestItem(dip.x, dip.y);
+
             if (hit >= 0) {
-                dragIndex_ = hit;
-                dragging_ = true;
-                dragStartPt_ = {x, y};
-                dragOffset_ = {x - items_[hit].position.x, y - items_[hit].position.y};
+                if (ctrlDown) {
+                    if (selectedIndices_.count(hit) > 0) {
+                        selectedIndices_.erase(hit);
+                    } else {
+                        selectedIndices_.insert(hit);
+                    }
+                } else if (selectedIndices_.count(hit) == 0) {
+                    selectedIndices_.clear();
+                    selectedIndices_.insert(hit);
+                }
+
+                if (selectedIndices_.count(hit) > 0) {
+                    dragIndex_ = hit;
+                    dragging_ = true;
+                    dragStartPt_ = dip;
+                    dragInitialPositions_.clear();
+                    dragInitialPositions_.reserve(selectedIndices_.size());
+                    for (int idx : selectedIndices_) {
+                        if (idx >= 0 && idx < static_cast<int>(items_.size())) {
+                            dragInitialPositions_.emplace_back(idx, items_[static_cast<size_t>(idx)].position);
+                        }
+                    }
+                    SetCapture(hwnd);
+                }
+            } else {
+                if (!ctrlDown) {
+                    selectedIndices_.clear();
+                }
+                marqueeSelecting_ = true;
+                marqueeStartDip_ = dip;
+                marqueeCurrentDip_ = dip;
+                marqueeBaseSelection_ = selectedIndices_;
                 SetCapture(hwnd);
             }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         case WM_MOUSEMOVE: {
-            if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items_.size())) {
-                const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-                items_[dragIndex_].position = {dip.x - dragOffset_.x, dip.y - dragOffset_.y};
+            const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (dragging_) {
+                const int dx = dip.x - dragStartPt_.x;
+                const int dy = dip.y - dragStartPt_.y;
+                for (const auto& [idx, startPos] : dragInitialPositions_) {
+                    if (idx >= 0 && idx < static_cast<int>(items_.size())) {
+                        items_[static_cast<size_t>(idx)].position = {startPos.x + dx, startPos.y + dy};
+                    }
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (marqueeSelecting_) {
+                marqueeCurrentDip_ = dip;
+                const int ml = std::min(marqueeStartDip_.x, marqueeCurrentDip_.x);
+                const int mt = std::min(marqueeStartDip_.y, marqueeCurrentDip_.y);
+                const int mr = std::max(marqueeStartDip_.x, marqueeCurrentDip_.x);
+                const int mb = std::max(marqueeStartDip_.y, marqueeCurrentDip_.y);
+
+                selectedIndices_ = marqueeBaseSelection_;
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    const auto& p = items_[i].position;
+                    const bool overlaps =
+                        (p.x < mr) && (p.x + kCellW > ml) &&
+                        (p.y < mb) && (p.y + kCellH > mt);
+                    if (overlaps) {
+                        selectedIndices_.insert(static_cast<int>(i));
+                    }
+                }
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items_.size())) {
+            const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            if (dragging_) {
                 ReleaseCapture();
-                const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                 const int dx = std::abs(dip.x - dragStartPt_.x);
                 const int dy = std::abs(dip.y - dragStartPt_.y);
                 if (dx > 6 || dy > 6) {
-                    items_[dragIndex_].position = SnapToGrid(items_[dragIndex_].position);
+                    for (const auto& [idx, startPos] : dragInitialPositions_) {
+                        (void)startPos;
+                        if (idx >= 0 && idx < static_cast<int>(items_.size())) {
+                            auto& item = items_[static_cast<size_t>(idx)];
+                            item.position = SnapToGrid(item.position);
+                        }
+                    }
                     SaveLayout();
+                } else if (!ctrlDown && selectedIndices_.size() > 1 && dragIndex_ >= 0) {
+                    selectedIndices_.clear();
+                    selectedIndices_.insert(dragIndex_);
                 }
                 dragging_ = false;
                 dragIndex_ = -1;
+                dragInitialPositions_.clear();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (marqueeSelecting_) {
+                ReleaseCapture();
+                marqueeSelecting_ = false;
+                marqueeBaseSelection_.clear();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
+        case WM_CAPTURECHANGED:
+            dragging_ = false;
+            dragIndex_ = -1;
+            dragInitialPositions_.clear();
+            marqueeSelecting_ = false;
+            marqueeBaseSelection_.clear();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         case WM_LBUTTONDBLCLK: {
             const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             const int hit = HitTestItem(dip.x, dip.y);
             if (hit >= 0) {
-                LaunchItem(items_[hit]);
+                LaunchItem(items_[static_cast<size_t>(hit)]);
             }
             return 0;
         }
@@ -976,15 +1232,56 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 }
                 return 0;
             }
+            if (wParam == VK_DELETE) {
+                DeleteSelectedItems();
+                return 0;
+            }
+            if (wParam == 'A' && ((GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
+                selectedIndices_.clear();
+                for (size_t i = 0; i < items_.size(); ++i) {
+                    selectedIndices_.insert(static_cast<int>(i));
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_RBUTTONUP: {
-            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const POINT clientPx{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const POINT dip = ClientPxToDip(clientPx.x, clientPx.y);
+            const int hit = HitTestItem(dip.x, dip.y);
+            if (hit >= 0 && selectedIndices_.count(hit) == 0) {
+                selectedIndices_.clear();
+                selectedIndices_.insert(hit);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+
+            int deletableCount = 0;
+            for (int idx : selectedIndices_) {
+                if (idx >= 0 && idx < static_cast<int>(items_.size()) &&
+                    !items_[static_cast<size_t>(idx)].isPowerOff) {
+                    ++deletableCount;
+                }
+            }
+
+            POINT pt = clientPx;
             ClientToScreen(hwnd, &pt);
             HMENU menu = CreatePopupMenu();
             if (menu) {
                 AppendMenuW(menu, MF_STRING, 1, L"⏻ PC 끄기 (게임 복귀)");
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                if (deletableCount > 0) {
+                    const std::wstring delLabel = (deletableCount > 1)
+                        ? (L"선택 항목 삭제 (휴지통) (" + std::to_wstring(deletableCount) + L"개)")
+                        : L"선택 항목 삭제 (휴지통)";
+                    AppendMenuW(menu, MF_STRING, 5, delLabel.c_str());
+                    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                }
                 AppendMenuW(menu, MF_STRING, 2, L"바탕화면 폴더 열기");
+                AppendMenuW(menu, MF_STRING, 6, L"배경화면 변경...");
+                if (!wallpaperPath_.empty()) {
+                    AppendMenuW(menu, MF_STRING, 7, L"기본 배경화면으로 복원");
+                }
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                 AppendMenuW(menu, MF_STRING, 3, L"기존 바탕화면 아이콘 가져오기");
                 AppendMenuW(menu, MF_STRING, 4, L"아이콘 새로고침");
                 SetForegroundWindow(hwnd);
@@ -1002,6 +1299,12 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 } else if (cmd == 4) {
                     ReloadItems();
                     InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (cmd == 5) {
+                    DeleteSelectedItems();
+                } else if (cmd == 6) {
+                    ChooseWallpaperDialog();
+                } else if (cmd == 7) {
+                    SetWallpaperPath(L"", true);
                 }
             }
             return 0;

@@ -54,6 +54,7 @@ bool LooksVirtualMonitorName(const std::wstring& deviceName) {
         });
         if (s.find(L"virtual") != std::wstring::npos ||
             s.find(L"mtt") != std::wstring::npos ||
+            s.find(L"vdd") != std::wstring::npos ||
             s.find(L"idd") != std::wstring::npos) {
             return true;
         }
@@ -69,6 +70,7 @@ bool LooksVirtualMonitorName(const std::wstring& deviceName) {
             });
             if (s.find(L"virtual") != std::wstring::npos ||
                 s.find(L"mtt") != std::wstring::npos ||
+                s.find(L"vdd") != std::wstring::npos ||
                 s.find(L"idd") != std::wstring::npos) {
                 return true;
             }
@@ -124,6 +126,7 @@ std::vector<DisplayTargetInfo> MonitorEnumerator::EnumerateOutputs() {
 
 bool MonitorEnumerator::ResolveTargetDisplay(bool preferVirtual,
                                              bool allowFallback,
+                                             bool requireVirtual,
                                              DisplayTargetInfo& outTarget,
                                              std::string& outError) {
     const auto outputs = EnumerateOutputs();
@@ -133,7 +136,7 @@ bool MonitorEnumerator::ResolveTargetDisplay(bool preferVirtual,
     }
 
     // 1) Virtual monitor
-    if (preferVirtual) {
+    if (preferVirtual || requireVirtual) {
         for (const auto& o : outputs) {
             if (o.isVirtual) {
                 outTarget = o;
@@ -141,6 +144,11 @@ bool MonitorEnumerator::ResolveTargetDisplay(bool preferVirtual,
                 return true;
             }
         }
+    }
+
+    if (requireVirtual) {
+        outError = "Virtual display (MttVDD) is required, but no active virtual display output was found.";
+        return false;
     }
 
     // 2) Secondary physical monitor (non-primary)

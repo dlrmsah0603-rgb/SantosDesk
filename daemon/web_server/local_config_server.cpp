@@ -32,6 +32,13 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
   label { font-size:0.92rem; }
   input[type=range] { width:180px; accent-color:var(--accent); }
   input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+  input[type=text] { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.86rem; }
+  .wp-row { display:grid; gap:8px; padding:10px 0 2px; border-top:1px solid #1e293b; margin-top:4px; }
+  .wp-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .btn-sm { padding:7px 12px; font-size:0.84rem; border-radius:8px; }
+  .btn-primary { background:var(--accent); }
+  .mon-list { display:grid; gap:6px; margin-top:8px; }
+  .mon-item { background:#0f172a; border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.82rem; display:flex; justify-content:space-between; gap:8px; }
   .btns { display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; }
   button { border:none; border-radius:10px; padding:10px 14px; font-weight:600; cursor:pointer; color:#fff; }
   .btn-danger { background:var(--danger); }
@@ -74,6 +81,31 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
       <label for="lockCursorOnFallback">Lock Cursor on Single-Monitor Fallback</label>
       <input id="lockCursorOnFallback" type="checkbox"/>
     </div>
+    <div class="row">
+      <label for="requireVirtualDisplay">Require Virtual Display (MttVDD Only — 폴백 차단)</label>
+      <input id="requireVirtualDisplay" type="checkbox"/>
+    </div>
+    <div class="row">
+      <label for="coverTaskbar">Cover Taskbar (전체화면 셸 / 해제 시 작업표시줄 유지)</label>
+      <input id="coverTaskbar" type="checkbox"/>
+    </div>
+    <div class="wp-row">
+      <label for="wallpaperPath">독립 바탕화면 배경이미지 경로</label>
+      <input id="wallpaperPath" type="text" placeholder="비어 있으면 기본 다크 슬레이트 그라데이션 사용"/>
+      <div class="wp-actions">
+        <button class="btn-sm btn-primary" onclick="pushWallpaper($('wallpaperPath').value.trim())">적용</button>
+        <button class="btn-sm btn-sec" onclick="sendAction('browse_wallpaper')">찾아보기...</button>
+        <button class="btn-sm btn-sec" onclick="pushWallpaper('')">기본값</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <strong style="font-size:0.95rem;">감지된 디스플레이</strong>
+      <button class="btn-sm btn-sec" onclick="sendAction('refresh_displays')">디스플레이 새로고침</button>
+    </div>
+    <div class="mon-list" id="st-monitors"><div class="sub" style="margin:0;">조회 중...</div></div>
   </div>
 
   <div class="card">
@@ -109,6 +141,25 @@ async function poll() {
       $('hdrOutput').checked = !!c.hdrOutput;
       $('vramTrimEnabled').checked = !!c.vramTrimEnabled;
       $('lockCursorOnFallback').checked = !!c.lockCursorOnFallback;
+      $('requireVirtualDisplay').checked = !!c.requireVirtualDisplay;
+      $('coverTaskbar').checked = c.coverTaskbar !== false;
+      $('wallpaperPath').value = c.wallpaperPath || '';
+    }
+    const monEl = $('st-monitors');
+    const displays = Array.isArray(data.displays) ? data.displays : [];
+    if (monEl) {
+      if (displays.length === 0) {
+        monEl.innerHTML = '<div class="sub" style="margin:0;">감지된 디스플레이 없음</div>';
+      } else {
+        monEl.innerHTML = displays.map(d => {
+          const r = d.desktopRect || {};
+          const w = (r.r || 0) - (r.l || 0);
+          const h = (r.b || 0) - (r.t || 0);
+          const tag = d.isVirtual ? 'Virtual (MttVDD)' : (d.isFallback ? 'Primary' : 'Secondary');
+          const dpi = Math.round((d.dpiScale || 1) * 100);
+          return `<div class="mon-item"><span>${d.monitorName || 'Display'} (${w}×${h}, ${dpi}%)</span><span class="badge">${tag}</span></div>`;
+        }).join('');
+      }
     }
   } catch (e) {}
 }
@@ -119,11 +170,28 @@ async function pushConfig() {
     rcasSharpness: parseFloat($('rcasSharpness').value),
     hdrOutput: $('hdrOutput').checked,
     vramTrimEnabled: $('vramTrimEnabled').checked,
-    lockCursorOnFallback: $('lockCursorOnFallback').checked
+    lockCursorOnFallback: $('lockCursorOnFallback').checked,
+    requireVirtualDisplay: $('requireVirtualDisplay').checked,
+    coverTaskbar: $('coverTaskbar').checked
   };
   $('rcasVal').textContent = body.rcasSharpness.toFixed(2);
   try {
     await fetch('/api/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  } finally {
+    busy = false;
+  }
+}
+async function pushWallpaper(path) {
+  busy = true;
+  try {
+    $('wallpaperPath').value = path;
+    await fetch('/api/config', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ wallpaperPath: path })
+    });
+    const st = $('action-status');
+    if (st) st.textContent = path ? `배경화면 적용: ${path}` : '기본 배경화면으로 복원했습니다.';
   } finally {
     busy = false;
   }
@@ -143,7 +211,7 @@ async function quitDaemon() {
   const st = $('action-status');
   if (st) st.textContent = '데몬 종료 요청을 보냈습니다.';
 }
-['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback'].forEach(id => {
+['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback','requireVirtualDisplay','coverTaskbar'].forEach(id => {
   $(id).addEventListener('input', pushConfig);
   $(id).addEventListener('change', pushConfig);
 });
@@ -157,16 +225,17 @@ setInterval(poll, 1000);
 } // namespace
 
 struct LocalConfigServer::Impl {
-    std::mutex            mutex;
-    RuntimeConfig         config;
-    SessionTelemetry      telemetry;
-    bool                  vddInstalled = false;
-    bool                  vddMounted   = false;
-    ConfigChangedCallback onConfigChanged;
-    ActionCallback        onAction;
-    httplib::Server       server;
-    std::thread           thread;
-    std::atomic<bool>     running{false};
+    std::mutex                     mutex;
+    RuntimeConfig                  config;
+    SessionTelemetry               telemetry;
+    std::vector<DisplayTargetInfo> displays;
+    bool                           vddInstalled = false;
+    bool                           vddMounted   = false;
+    ConfigChangedCallback          onConfigChanged;
+    ActionCallback                 onAction;
+    httplib::Server                server;
+    std::thread                    thread;
+    std::atomic<bool>              running{false};
 };
 
 LocalConfigServer::LocalConfigServer() : impl_(std::make_unique<Impl>()) {}
@@ -196,6 +265,7 @@ bool LocalConfigServer::Start(uint32_t port,
             std::lock_guard<std::mutex> lock(impl_->mutex);
             body["config"] = impl_->config;
             body["telemetry"] = impl_->telemetry;
+            body["displays"] = impl_->displays;
             body["vddInstalled"] = impl_->vddInstalled;
             body["vddMounted"] = impl_->vddMounted;
         }
@@ -272,6 +342,16 @@ void LocalConfigServer::UpdateVddStatus(bool installed, bool mounted) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->vddInstalled = installed;
     impl_->vddMounted = mounted;
+}
+
+void LocalConfigServer::UpdateConfig(const RuntimeConfig& config) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->config = config;
+}
+
+void LocalConfigServer::UpdateDisplays(const std::vector<DisplayTargetInfo>& displays) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->displays = displays;
 }
 
 RuntimeConfig LocalConfigServer::GetConfig() const {

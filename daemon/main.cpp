@@ -20,10 +20,34 @@
 
 namespace {
 
-constexpr UINT kMsgDaemonShutdown = WM_APP + 100;
-constexpr UINT kMsgShowShell      = WM_APP + 101;
-constexpr UINT kMsgHideShell      = WM_APP + 102;
-constexpr UINT kMsgTrayIcon       = WM_APP + 103;
+constexpr UINT kMsgDaemonShutdown  = WM_APP + 100;
+constexpr UINT kMsgShowShell       = WM_APP + 101;
+constexpr UINT kMsgHideShell       = WM_APP + 102;
+constexpr UINT kMsgTrayIcon        = WM_APP + 103;
+constexpr UINT kMsgApplyConfig     = WM_APP + 104;
+constexpr UINT kMsgBrowseWallpaper = WM_APP + 105;
+
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                        nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string s(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                        s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    const int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                                        nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring w(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()),
+                        w.data(), len);
+    return w;
+}
 
 constexpr UINT kTrayCmdOpenWeb    = 2001;
 constexpr UINT kTrayCmdOpenFolder = 2002;
@@ -169,6 +193,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     std::mutex shellRectMutex;
     RECT pendingShellRect{};
+    std::mutex pendingConfigMutex;
+    santos::RuntimeConfig pendingConfig = config;
     std::atomic<uint64_t> serverSeq{1000};
     std::atomic<santos::SessionState> lastClientState{santos::SessionState::NoSignal};
 
@@ -180,20 +206,40 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         std::string unmountErr;
         vdd.Unmount(unmountErr);
         webServer.UpdateVddStatus(vdd.IsDriverInstalled(), vdd.IsMounted());
+        webServer.UpdateDisplays(santos::daemon::MonitorEnumerator::EnumerateOutputs());
     };
 
-    shell.Initialize([&]() {
-        santos::IpcEnvelope env{};
-        env.type = santos::IpcMessageType::PowerOffRequested;
-        env.seq = serverSeq.fetch_add(1);
-        env.payload = {{"reason", "desktop_icon"}};
-        const bool sent = ipc.SendToClient(env);
-        if (!sent || lastClientState.load() == santos::SessionState::NoSignal) {
-            SANTOS_LOG_INFO("[Daemon] Shell power-off triggered (sent=%d, state=%s); hiding shell locally.",
-                            sent ? 1 : 0, santos::ToString(lastClientState.load()));
-            performUnmountAndCleanup(true);
-        }
-    });
+    shell.Initialize(
+        [&]() {
+            santos::IpcEnvelope env{};
+            env.type = santos::IpcMessageType::PowerOffRequested;
+            env.seq = serverSeq.fetch_add(1);
+            env.payload = {{"reason", "desktop_icon"}};
+            const bool sent = ipc.SendToClient(env);
+            if (!sent || lastClientState.load() == santos::SessionState::NoSignal) {
+                SANTOS_LOG_INFO("[Daemon] Shell power-off triggered (sent=%d, state=%s); hiding shell locally.",
+                                sent ? 1 : 0, santos::ToString(lastClientState.load()));
+                performUnmountAndCleanup(true);
+            }
+        },
+        [&](const std::wstring& newWallpaperPath) {
+            santos::RuntimeConfig cur = webServer.GetConfig();
+            cur.wallpaperPath = WideToUtf8(newWallpaperPath);
+            webServer.UpdateConfig(cur);
+            SaveConfig(cur);
+            santos::IpcEnvelope env{};
+            env.type = santos::IpcMessageType::ConfigUpdated;
+            env.seq = serverSeq.fetch_add(1);
+            env.payload = cur;
+            ipc.SendToClient(env);
+        });
+
+    shell.SetCoverTaskbar(config.coverTaskbar);
+    if (!config.wallpaperPath.empty()) {
+        shell.SetWallpaperPath(Utf8ToWide(config.wallpaperPath), false);
+    } else if (!shell.GetWallpaperPath().empty()) {
+        config.wallpaperPath = WideToUtf8(shell.GetWallpaperPath());
+    }
 
     // System tray icon for easy access, status tooltip, and clean shutdown
     TrayContext trayCtx{};
@@ -239,11 +285,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     });
 
     webServer.UpdateVddStatus(vdd.IsDriverInstalled(), vdd.IsMounted());
+    webServer.UpdateDisplays(santos::daemon::MonitorEnumerator::EnumerateOutputs());
     webServer.Start(
         config.webPort,
         config,
         [&](const santos::RuntimeConfig& updated) {
             SaveConfig(updated);
+            {
+                std::lock_guard<std::mutex> lock(pendingConfigMutex);
+                pendingConfig = updated;
+            }
+            if (gMainThreadId != 0) {
+                PostThreadMessageW(gMainThreadId, kMsgApplyConfig, 0, 0);
+            }
             santos::IpcEnvelope env{};
             env.type = santos::IpcMessageType::ConfigUpdated;
             env.seq = serverSeq.fetch_add(1);
@@ -267,6 +321,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 env.seq = serverSeq.fetch_add(1);
                 env.payload = {{"reason", "web_ui"}};
                 ipc.SendToClient(env);
+            } else if (action == "browse_wallpaper") {
+                if (gMainThreadId != 0) {
+                    PostThreadMessageW(gMainThreadId, kMsgBrowseWallpaper, 0, 0);
+                }
+            } else if (action == "refresh_displays") {
+                webServer.UpdateVddStatus(vdd.IsDriverInstalled(), vdd.IsMounted());
+                webServer.UpdateDisplays(santos::daemon::MonitorEnumerator::EnumerateOutputs());
             } else if (action == "quit_daemon") {
                 SANTOS_LOG_INFO("[Daemon] Quit requested via Web UI");
                 if (gMainThreadId != 0) {
@@ -295,18 +356,44 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     const uint32_t h = env.payload.value("height", 1080u);
                     const uint32_t hz = env.payload.value("refreshHz", 60u);
                     const bool allowFallback = env.payload.value("allowFallback", true);
+                    const bool requireVirtual = env.payload.value(
+                        "requireVirtualDisplay", webServer.GetConfig().requireVirtualDisplay);
 
                     std::string vddErr;
                     const bool vddMounted = vdd.Mount(w, h, hz, vddErr);
                     if (vddMounted) {
-                        Sleep(450); // Allow Windows display topology to settle
+                        // Poll Windows display topology until virtual output appears (max ~1.5s)
+                        for (int attempt = 0; attempt < 10; ++attempt) {
+                            const auto outputs = santos::daemon::MonitorEnumerator::EnumerateOutputs();
+                            bool foundVirtual = false;
+                            for (const auto& o : outputs) {
+                                if (o.isVirtual) {
+                                    foundVirtual = true;
+                                    break;
+                                }
+                            }
+                            if (foundVirtual) break;
+                            Sleep(150);
+                        }
                     }
                     webServer.UpdateVddStatus(vdd.IsDriverInstalled(), vdd.IsMounted());
+                    webServer.UpdateDisplays(santos::daemon::MonitorEnumerator::EnumerateOutputs());
 
                     santos::DisplayTargetInfo target{};
                     std::string enumErr;
                     const bool ok = santos::daemon::MonitorEnumerator::ResolveTargetDisplay(
-                        vddMounted, allowFallback, target, enumErr);
+                        vddMounted || requireVirtual,
+                        allowFallback && !requireVirtual,
+                        requireVirtual,
+                        target,
+                        enumErr);
+
+                    if (!ok && vddMounted) {
+                        std::string dummyErr;
+                        vdd.Unmount(dummyErr);
+                        webServer.UpdateVddStatus(vdd.IsDriverInstalled(), vdd.IsMounted());
+                        webServer.UpdateDisplays(santos::daemon::MonitorEnumerator::EnumerateOutputs());
+                    }
 
                     santos::IpcEnvelope resp{};
                     resp.type = santos::IpcMessageType::MountDisplayResponse;
@@ -380,6 +467,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
             if (msg.message == kMsgHideShell) {
                 shell.Hide(msg.wParam != 0);
+                continue;
+            }
+            if (msg.message == kMsgApplyConfig) {
+                santos::RuntimeConfig updated;
+                {
+                    std::lock_guard<std::mutex> lock(pendingConfigMutex);
+                    updated = pendingConfig;
+                }
+                if (shell.GetCoverTaskbar() != updated.coverTaskbar) {
+                    shell.SetCoverTaskbar(updated.coverTaskbar);
+                }
+                const std::wstring wpW = Utf8ToWide(updated.wallpaperPath);
+                if (shell.GetWallpaperPath() != wpW) {
+                    shell.SetWallpaperPath(wpW, false);
+                }
+                continue;
+            }
+            if (msg.message == kMsgBrowseWallpaper) {
+                shell.ChooseWallpaperDialog();
                 continue;
             }
         }

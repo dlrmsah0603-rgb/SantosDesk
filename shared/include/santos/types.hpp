@@ -62,8 +62,11 @@ struct RuntimeConfig {
     uint32_t targetHeight               = 1080;
     uint32_t targetHz                   = 60;
     uint32_t webPort                    = 28500;
-    bool     allowSingleMonitorFallback = true;
-    bool     lockCursorOnFallback       = false;
+    bool        allowSingleMonitorFallback = true;
+    bool        lockCursorOnFallback       = false;
+    bool        requireVirtualDisplay      = false;
+    bool        coverTaskbar               = true;
+    std::string wallpaperPath;
 };
 
 struct DisplayTargetInfo {

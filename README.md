@@ -79,4 +79,17 @@ cmake --build build --config Debug --parallel
 - **HDR10 Output (Rec.2020 PQ)** 토글
 - **VRAM Trim (`IDXGIDevice3::Trim`)** 토글
 - **단일 모니터 폴백 시 커서 가두기** 토글
-- 원격 **PC 끄기** 및 **비상 커서 해제**
+- **Require Virtual Display (MttVDD Only)** 토글 (활성 시 물리 모니터 폴백 차단)
+- **Cover Taskbar** 토글 (전체화면 셸 vs 작업표시줄 영역 `rcWork` 유지, 실시간 적용)
+- **독립 바탕화면 배경화면 선택** (웹 UI 경로/찾아보기/기본값 복원 및 셸 우클릭 메뉴, 종횡비 유지 중앙 크롭)
+- **독립 바탕화면 다중 선택/삭제** (`Ctrl+클릭`, `Ctrl+A`, 드래그 사각 선택, 다중 드래그 스냅, `Delete`/우클릭 휴지통 삭제)
+- **감지된 디스플레이 목록 및 새로고침**
+- 원격 **PC 끄기**, **비상 커서 해제**, **데몬 종료**
+
+## 자동화 테스트
+
+데몬 HTTP API, Phase 2 설정 검증, Named Pipe IPC 양방향 푸시, `requireVirtualDisplay` 폴백 차단 및 정상 종료(`quit_daemon`)를 한 번에 검증할 수 있습니다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_daemon.ps1
+```

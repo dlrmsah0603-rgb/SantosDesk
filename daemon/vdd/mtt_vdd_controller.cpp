@@ -130,7 +130,7 @@ bool MttVddController::WriteModeConfigIfPresent(uint32_t width, uint32_t height,
         return false;
     }
 
-    // Write lightweight fixed-mode option.txt / settings XML when present
+    // Write lightweight fixed-mode option.txt when present
     const std::filesystem::path optionTxt = vddDir / L"option.txt";
     if (std::filesystem::exists(optionTxt, ec)) {
         std::ofstream ofs(optionTxt, std::ios::out | std::ios::trunc);
@@ -140,6 +140,14 @@ bool MttVddController::WriteModeConfigIfPresent(uint32_t width, uint32_t height,
             SANTOS_LOG_INFO("[VDD] Updated option.txt -> %ux%u@%uHz", width, height, refreshHz);
             return true;
         }
+    }
+
+    // Newer MttVDD releases use vdd_settings.xml; log diagnostics without overwriting custom XML
+    const std::filesystem::path settingsXml = vddDir / L"vdd_settings.xml";
+    if (std::filesystem::exists(settingsXml, ec)) {
+        SANTOS_LOG_INFO("[VDD] Detected vdd_settings.xml (XML config mode); keeping existing XML for %ux%u@%uHz.",
+                        width, height, refreshHz);
+        return false;
     }
     return false;
 }

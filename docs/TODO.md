@@ -1,6 +1,6 @@
 # SantosDesk TODO
 
-마지막 갱신: 2026-12-20
+마지막 갱신: 2026-12-21
 
 ## 완료 (Phase 1 & 데몬/TestHost 안정화)
 - [x] 3계층 모듈러 아키텍처 스캐폴딩 (`shared/`, `daemon/`, `core/`, `testhost/`, `adapters/gta5_enhanced/`)
@@ -13,15 +13,18 @@
 
 ---
 
-## 진행 예정 (Phase 2 — VDD & 사용성 보강)
-- [ ] **MttVDD 가상 모니터 실환경 검증**
-  - MttVDD 드라이버 설치 후 동적 마운트/언마운트 및 `1920×1080@60Hz` 고정 모드(`C:\VirtualDisplayDriver\option.txt`) 검증
-  - 가상 모니터 전용 강제 옵션(`requireVirtualDisplay`, 물리 모니터 폴백 차단) 및 웹 UI 토글 추가 검토
-- [ ] **독립 바탕화면 셸(`DesktopShellWindow`) 개선**
-  - 작업표시줄 표시 정책 선택 옵션 추가 (전체화면 `desktopRect` vs 작업표시줄 유지 `rcWork`)
-  - 배경화면 선택 UI(웹 패널 또는 우클릭 메뉴) 및 다중 아이콘 선택/삭제 UX 검토
-- [ ] **자동화 테스트 저장소 편입**
-  - 현재 임시 스크립트(`test_daemon.ps1` + `quit_daemon`)를 저장소 내 테스트 스크립트(`tests/` 또는 `scripts/`)로 정식 편입
+## Phase 2 — VDD & 사용성 보강
+- [x] **가상 모니터 전용 강제 옵션(`requireVirtualDisplay`) 구현 및 검증**
+  - `MonitorEnumerator`, `SessionController`, `daemon/main.cpp`, 웹 UI, TestHost HUD 연동 및 물리 모니터 폴백 차단 테스트 통과
+  - `MttVddController`에서 `vdd_settings.xml` 감지 로그 추가, 마운트 후 가상 디스플레이 토폴로지 폴링(최대 1.5s) 및 실패 시 자동 언마운트
+- [ ] **MttVDD 가상 모니터 실환경 검증** (현재 PC에 `C:\VirtualDisplayDriver` 미설치)
+  - MttVDD 드라이버 설치 후 동적 마운트/언마운트 및 `1920×1080@60Hz` 고정 모드(`option.txt` / `vdd_settings.xml`) 검증
+- [x] **독립 바탕화면 셸(`DesktopShellWindow`) 개선**
+  - 작업표시줄 표시 정책 옵션(`coverTaskbar`: 전체화면 `desktopRect` vs 작업표시줄 유지 `rcWork`, 실시간 반영)
+  - 배경화면 선택 UI (셸 우클릭 `IFileOpenDialog` 및 웹 UI 경로/찾아보기/기본값 복원, 종횡비 유지 중앙 크롭 렌더링)
+  - 다중 아이콘 선택(Ctrl+클릭, Ctrl+A, 빈 공간 드래그 사각 선택), 다중 드래그·그리드 스냅 및 안전한 휴지통 삭제(`Delete` 키/우클릭 메뉴, `PC 끄기` 아이콘 및 폴더 외부 경로 보호)
+- [x] **자동화 테스트 저장소 편입**
+  - [tests/test_daemon.ps1](../tests/test_daemon.ps1) 정식 편입 (`PASSED=41 / FAILED=0`, 종료 코드 `0`)
 
 ---
 

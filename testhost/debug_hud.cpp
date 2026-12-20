@@ -153,6 +153,8 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
         changed |= ImGui::Checkbox("HDR10 Output (PQ)", &cfg.hdrOutput);
         changed |= ImGui::Checkbox("VRAM Trim on Boot", &cfg.vramTrimEnabled);
         changed |= ImGui::Checkbox("Clip Cursor on Fallback", &cfg.lockCursorOnFallback);
+        changed |= ImGui::Checkbox("Require Virtual Display (MttVDD Only)", &cfg.requireVirtualDisplay);
+        changed |= ImGui::Checkbox("Cover Taskbar", &cfg.coverTaskbar);
         if (changed) {
             controller.SetConfig(cfg);
         }

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace santos::daemon {
 
@@ -30,6 +31,8 @@ public:
 
     void UpdateTelemetry(const SessionTelemetry& telemetry);
     void UpdateVddStatus(bool installed, bool mounted);
+    void UpdateConfig(const RuntimeConfig& config);
+    void UpdateDisplays(const std::vector<DisplayTargetInfo>& displays);
     RuntimeConfig GetConfig() const;
 
 private:

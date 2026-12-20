@@ -249,19 +249,27 @@ void SessionController::StartBootWorker() {
                     {"width", cfg.targetWidth},
                     {"height", cfg.targetHeight},
                     {"refreshHz", cfg.targetHz},
-                    {"allowFallback", cfg.allowSingleMonitorFallback}
+                    {"allowFallback", cfg.allowSingleMonitorFallback},
+                    {"requireVirtualDisplay", cfg.requireVirtualDisplay}
                 },
                 resp, 6000);
 
             if (ok && resp.payload.value("ok", false)) {
                 target = resp.payload.get<DisplayTargetInfo>();
                 targetResolved = true;
+            } else if (ok) {
+                const std::string err = resp.payload.value("error", std::string{});
+                SANTOS_LOG_ERR("[Session] MountDisplayRequest rejected by Daemon: %s", err.c_str());
             }
         }
 
         if (!targetResolved) {
-            SANTOS_LOG_WARN("[Session] Daemon unavailable or mount failed; using local display fallback.");
-            targetResolved = ResolveLocalFallbackDisplay(target);
+            if (cfg.requireVirtualDisplay) {
+                SANTOS_LOG_ERR("[Session] requireVirtualDisplay is enabled; refusing physical monitor fallback.");
+            } else {
+                SANTOS_LOG_WARN("[Session] Daemon unavailable or mount failed; using local display fallback.");
+                targetResolved = ResolveLocalFallbackDisplay(target);
+            }
         }
 
         bool srcOk = false;

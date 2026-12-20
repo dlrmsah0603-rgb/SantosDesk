@@ -12,6 +12,8 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace santos::daemon {
@@ -20,7 +22,8 @@ namespace santos::daemon {
 // Never reads or modifies the user's real Windows Desktop folder.
 class DesktopShellWindow {
 public:
-    using PowerOffCallback = std::function<void()>;
+    using PowerOffCallback         = std::function<void()>;
+    using WallpaperChangedCallback = std::function<void(const std::wstring& newPath)>;
 
     DesktopShellWindow();
     ~DesktopShellWindow();
@@ -28,13 +31,22 @@ public:
     DesktopShellWindow(const DesktopShellWindow&) = delete;
     DesktopShellWindow& operator=(const DesktopShellWindow&) = delete;
 
-    bool Initialize(PowerOffCallback onPowerOff);
+    bool Initialize(PowerOffCallback onPowerOff,
+                    WallpaperChangedCallback onWallpaperChanged = nullptr);
     void Shutdown();
 
     bool ShowOnRect(const RECT& desktopRect);
     void Hide(bool saveLayout = true);
     bool IsVisible() const noexcept { return visible_.load(); }
 
+    void SetCoverTaskbar(bool cover);
+    bool GetCoverTaskbar() const noexcept { return coverTaskbar_; }
+
+    void SetWallpaperPath(const std::wstring& path, bool notifyCallback = false);
+    const std::wstring& GetWallpaperPath() const noexcept { return wallpaperPath_; }
+    bool ChooseWallpaperDialog();
+
+    int  DeleteSelectedItems();
     void SaveLayout();
     void LoadLayout();
     void OpenDesktopFolder();
@@ -68,6 +80,7 @@ private:
     POINT SnapToGrid(POINT pt) const;
     POINT ClientPxToDip(int px, int py) const;
     SIZE  GetClientDipSize() const;
+    static RECT ResolveBoundsForPolicy(const RECT& monitorRect, bool coverTaskbar);
 
     void StartFolderWatcher();
     void StopFolderWatcher();
@@ -80,12 +93,15 @@ private:
     static constexpr int  kCellW            = 92;
     static constexpr int  kCellH            = 96;
 
-    HWND             hwnd_          = nullptr;
-    std::atomic<bool> visible_{false};
-    RECT             currentRect_   = {};
-    float            dpiScale_      = 1.0f;
-    bool             desktopIconsImported_ = false;
-    PowerOffCallback onPowerOff_;
+    HWND                     hwnd_          = nullptr;
+    std::atomic<bool>        visible_{false};
+    RECT                     monitorRect_   = {};
+    RECT                     currentRect_   = {};
+    bool                     coverTaskbar_  = true;
+    float                    dpiScale_      = 1.0f;
+    bool                     desktopIconsImported_ = false;
+    PowerOffCallback         onPowerOff_;
+    WallpaperChangedCallback onWallpaperChanged_;
 
     std::filesystem::path desktopFolder_;
     std::filesystem::path layoutJsonPath_;
@@ -93,11 +109,15 @@ private:
 
     std::unordered_map<std::wstring, POINT> savedPositions_;
     std::vector<DesktopIconItem>            items_;
-    int   selectedIndex_ = -1;
-    int   dragIndex_     = -1;
-    bool  dragging_      = false;
-    POINT dragOffset_    = {};
-    POINT dragStartPt_   = {};
+    std::unordered_set<int>                 selectedIndices_;
+    int                                     dragIndex_ = -1;
+    bool                                    dragging_  = false;
+    POINT                                   dragStartPt_ = {};
+    std::vector<std::pair<int, POINT>>      dragInitialPositions_;
+    bool                                    marqueeSelecting_ = false;
+    POINT                                   marqueeStartDip_  = {};
+    POINT                                   marqueeCurrentDip_ = {};
+    std::unordered_set<int>                 marqueeBaseSelection_;
 
     Microsoft::WRL::ComPtr<ID2D1Factory>          d2dFactory_;
     Microsoft::WRL::ComPtr<IDWriteFactory>        dwriteFactory_;
