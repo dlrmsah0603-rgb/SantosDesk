@@ -115,17 +115,37 @@ void FocusAndInputGuard::SetActivePcCapture(bool captureEnabled,
     capturingInput_.store(captureEnabled);
     const bool validRect = (clipRect.right > clipRect.left && clipRect.bottom > clipRect.top);
     const bool doClip = captureEnabled && applyClipCursor && validRect;
+    activeClipRect_ = doClip ? clipRect : RECT{};
     clipCursorApplied_.store(doClip);
     if (doClip) {
-        ClipCursor(&clipRect);
+        ClipCursor(&activeClipRect_);
     } else {
         ClipCursor(nullptr);
+    }
+}
+
+void FocusAndInputGuard::MaintainClipCursor() {
+    if (!capturingInput_.load() || !clipCursorApplied_.load()) {
+        return;
+    }
+    if (activeClipRect_.right <= activeClipRect_.left ||
+        activeClipRect_.bottom <= activeClipRect_.top) {
+        return;
+    }
+    RECT currentClip{};
+    if (!GetClipCursor(&currentClip) ||
+        currentClip.left != activeClipRect_.left ||
+        currentClip.top != activeClipRect_.top ||
+        currentClip.right != activeClipRect_.right ||
+        currentClip.bottom != activeClipRect_.bottom) {
+        ClipCursor(&activeClipRect_);
     }
 }
 
 void FocusAndInputGuard::ForceReleaseCursor() {
     capturingInput_.store(false);
     clipCursorApplied_.store(false);
+    activeClipRect_ = {};
     ClipCursor(nullptr);
 }
 

@@ -30,6 +30,7 @@ public:
 
     void SetActivePcCapture(bool captureEnabled, const RECT& clipRect, bool applyClipCursor);
     bool IsCapturingInput() const noexcept { return capturingInput_.load(); }
+    void MaintainClipCursor();
     void ForceReleaseCursor();
 
     // Must be called periodically from main loop to poll Ctrl+Alt+F8 hotkey.
@@ -46,6 +47,7 @@ private:
     std::atomic<bool> installed_{false};
     std::atomic<bool> capturingInput_{false};
     std::atomic<bool> clipCursorApplied_{false};
+    RECT              activeClipRect_{};
     std::atomic<bool> xinputHooked_{false};
     bool              emergencyDownPrev_ = false;
 

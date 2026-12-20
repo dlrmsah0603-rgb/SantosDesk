@@ -772,11 +772,19 @@ void DesktopShellWindow::ReloadItems() {
     const int maxRows = std::max(1, (static_cast<int>(dipSz.cy) - 48) / kGridY);
     const int maxCols = std::max(1, (static_cast<int>(dipSz.cx) - 48) / kGridX);
 
+    auto isInBounds = [&](POINT pt) -> bool {
+        return pt.x >= 0 && pt.y >= 0 &&
+               (pt.x + kCellW) <= dipSz.cx &&
+               (pt.y + kCellH) <= dipSz.cy;
+    };
+
     std::vector<POINT> occupied;
     occupied.reserve(savedPositions_.size() + 16);
     for (const auto& [k, pt] : savedPositions_) {
         (void)k;
-        occupied.push_back(pt);
+        if (isInBounds(pt)) {
+            occupied.push_back(pt);
+        }
     }
 
     auto isOccupied = [&](POINT candidate) -> bool {
@@ -813,7 +821,8 @@ void DesktopShellWindow::ReloadItems() {
     powerOff.displayName = L"⏻ PC 끄기\n(게임 복귀)";
     powerOff.isPowerOff = true;
     auto posIt = savedPositions_.find(powerOff.key);
-    powerOff.position = (posIt != savedPositions_.end()) ? posIt->second : nextAutoPos();
+    powerOff.position = (posIt != savedPositions_.end() && isInBounds(posIt->second))
+        ? posIt->second : nextAutoPos();
     items_.push_back(std::move(powerOff));
 
     // Enumerate only %USERPROFILE%\SantosDesk_Desktop
@@ -832,7 +841,8 @@ void DesktopShellWindow::ReloadItems() {
         }
 
         auto savedIt = savedPositions_.find(item.key);
-        item.position = (savedIt != savedPositions_.end()) ? savedIt->second : nextAutoPos();
+        item.position = (savedIt != savedPositions_.end() && isInBounds(savedIt->second))
+            ? savedIt->second : nextAutoPos();
 
         SHFILEINFOW sfi{};
         if (SHGetFileInfoW(item.fullPath.c_str(), 0, &sfi, sizeof(sfi),
@@ -1099,9 +1109,8 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
         case WM_LBUTTONDOWN: {
-            SetForegroundWindow(hwnd);
-            SetFocus(hwnd);
-
+            // Do not call SetForegroundWindow() on HWND_BOTTOM shell:
+            // stealing foreground releases the game's ClipCursor and surfaces Shell_SecondaryTrayWnd.
             const POINT dip = ClientPxToDip(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const int hit = HitTestItem(dip.x, dip.y);

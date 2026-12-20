@@ -320,8 +320,9 @@ void SessionController::Tick(float deltaSec) {
         RequestPowerOff();
     }
 
-    // 1. Always poll emergency escape (Ctrl+Alt+F8)
+    // 1. Always poll emergency escape (Ctrl+Alt+F8) and keep cursor confined if ActivePc
     inputGuard_.PollHotkeys();
+    inputGuard_.MaintainClipCursor();
 
     // 2. Toggle power on plain F8 edge (without Ctrl+Alt)
     const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;

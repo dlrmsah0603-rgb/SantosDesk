@@ -17,8 +17,9 @@
 - [x] **가상 모니터 전용 강제 옵션(`requireVirtualDisplay`) 구현 및 검증**
   - `MonitorEnumerator`, `SessionController`, `daemon/main.cpp`, 웹 UI, TestHost HUD 연동 및 물리 모니터 폴백 차단 테스트 통과
   - `MttVddController`에서 `vdd_settings.xml` 감지 로그 추가, 마운트 후 가상 디스플레이 토폴로지 폴링(최대 1.5s) 및 실패 시 자동 언마운트
-- [ ] **MttVDD 가상 모니터 실환경 검증** (현재 PC에 `C:\VirtualDisplayDriver` 미설치)
-  - MttVDD 드라이버 설치 후 동적 마운트/언마운트 및 `1920×1080@60Hz` 고정 모드(`option.txt` / `vdd_settings.xml`) 검증
+- [x] **MttVDD 가상 모니터 실환경 검증**
+  - `Virtual Driver Control v2.0.1` / `MttVDD 26.12.3.103` (`ROOT\DISPLAY\0000`, `vdd_settings.xml`, `D3D12SwapChain=true`) 설치 및 확장 확인
+  - NVIDIA `616.64` (`32.0.16.1664`) IddCx 회귀 버그(`[6674464]`)를 **`621.47` (`32.0.16.2147`)** 업데이트로 해결 후 `tests/test_daemon.ps1`의 `MountDisplayRequest(requireVirtual=true)` 통과 확인 (`PASSED=41 / FAILED=0`)
 - [x] **독립 바탕화면 셸(`DesktopShellWindow`) 개선**
   - 작업표시줄 표시 정책 옵션(`coverTaskbar`: 전체화면 `desktopRect` vs 작업표시줄 유지 `rcWork`, 실시간 반영)
   - 배경화면 선택 UI (셸 우클릭 `IFileOpenDialog` 및 웹 UI 경로/찾아보기/기본값 복원, 종횡비 유지 중앙 크롭 렌더링)
