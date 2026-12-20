@@ -1,5 +1,6 @@
 #include "anticheat_guard.hpp"
 #include "dx12_hook.hpp"
+#include "scripthook_bridge.hpp"
 #include "santos/logger.hpp"
 
 #include <windows.h>
@@ -27,6 +28,7 @@ DWORD WINAPI BootstrapThread(LPVOID) {
         return 0;
     }
 
+    santos::gta5e::ScriptHookBridge::Instance().Initialize(gModule);
     return 0;
 }
 
@@ -41,6 +43,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
             CloseHandle(thread);
         }
     } else if (reason == DLL_PROCESS_DETACH) {
+        santos::gta5e::ScriptHookBridge::Instance().Shutdown(gModule);
         santos::gta5e::Dx12Hook::Uninstall();
     }
     return TRUE;

@@ -1,4 +1,6 @@
 #include "anticheat_guard.hpp"
+#include "scripthook_bridge.hpp"
+#include "santos/logger.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -60,14 +62,14 @@ bool AntiCheatGuard::IsBattlEyeModuleOrProcessPresent(std::string& outDetail) {
 }
 
 bool AntiCheatGuard::IsOnlineSessionActive() {
-    // TODO(Phase2-RE): Bind online-session state via PatternScanner in GTA5_Enhanced.exe.
-    // Do NOT hardcode or fabricate memory offsets or script hashes.
-    return false;
+    return ScriptHookBridge::Instance().IsOnlineSessionActive();
 }
 
 bool AntiCheatGuard::ShouldAbortAndUnload(std::string& outReason) {
     if (!HasNoBattlEyeArg()) {
-        outReason = "Missing -nobattleye launch argument (single-player offline only).";
+        outReason = "Missing -nobattleye launch argument (single-player offline only). "
+                    "Disable BattlEye in Rockstar Games Launcher or pass -nobattleye.";
+        SANTOS_LOG_WARN("[GTA5E Guard] %s", outReason.c_str());
         return true;
     }
 

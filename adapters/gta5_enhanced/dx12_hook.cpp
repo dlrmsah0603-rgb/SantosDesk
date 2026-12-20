@@ -1,6 +1,9 @@
 #include "dx12_hook.hpp"
 #include "anticheat_guard.hpp"
+#include "dx12_inspector.hpp"
+#include "dx12_rt_tracker.hpp"
 #include "gta5e_adapter.hpp"
+#include "scripthook_bridge.hpp"
 #include "santos/core/session_controller.hpp"
 #include "santos/logger.hpp"
 
@@ -17,30 +20,53 @@ namespace santos::gta5e {
 
 namespace {
 
-using PresentFn             = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
-using ExecuteCommandListsFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+using PresentFn               = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using ResizeBuffersFn         = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using ExecuteCommandListsFn   = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+using CreateRtvFn             = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+using ResourceBarrierFn       = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
+using OMSetRenderTargetsFn    = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE*);
 
-constexpr size_t kSwapChainPresentIndex       = 8;
-constexpr size_t kCommandQueueExecuteIndex    = 10;
+// Verified against Windows SDK 10.0.26100.0\um\d3d12.h
+constexpr size_t kSwapChainPresentIndex          = 8;
+constexpr size_t kSwapChainResizeBuffersIndex    = 13;
+constexpr size_t kCommandQueueExecuteIndex       = 10;
+constexpr size_t kDeviceCreateRtvIndex           = 20;
+constexpr size_t kCmdListResourceBarrierIndex    = 26;
+constexpr size_t kCmdListOMSetRenderTargetsIndex = 46;
 
-PresentFn             gOrigPresent             = nullptr;
-ExecuteCommandListsFn gOrigExecuteCommandLists = nullptr;
-void*                 gPresentTarget           = nullptr;
-void*                 gExecuteTarget           = nullptr;
+struct HookTargets {
+    void* present          = nullptr;
+    void* resizeBuffers    = nullptr;
+    void* executeCmdLists  = nullptr;
+    void* createRtv        = nullptr;
+    void* resourceBarrier  = nullptr;
+    void* omSetRtvs        = nullptr;
+};
 
-std::mutex                          gInitMutex;
-std::atomic<bool>                   gInstalled{false};
-std::atomic<bool>                   gSessionReady{false};
-ComPtr<ID3D12CommandQueue>          gGameCommandQueue;
-ComPtr<ID3D12Device>                gGameDevice;
-ComPtr<ID3D12CommandAllocator>      gBlitAllocator;
-ComPtr<ID3D12GraphicsCommandList>   gBlitCmdList;
-ComPtr<ID3D12Fence>                 gSyncFence;
-HANDLE                              gSyncEvent = nullptr;
-uint64_t                            gSyncFenceVal = 0;
+HookTargets            gTargets{};
+PresentFn              gOrigPresent            = nullptr;
+ResizeBuffersFn        gOrigResizeBuffers      = nullptr;
+ExecuteCommandListsFn  gOrigExecuteCmdLists    = nullptr;
+CreateRtvFn            gOrigCreateRtv          = nullptr;
+ResourceBarrierFn      gOrigResourceBarrier    = nullptr;
+OMSetRenderTargetsFn   gOrigOMSetRenderTargets = nullptr;
 
-Gta5EnhancedAdapter                 gAdapter;
-core::SessionController             gSession;
+std::mutex                        gInitMutex;
+std::atomic<bool>                 gInstalled{false};
+std::atomic<bool>                 gSessionReady{false};
+IDXGISwapChain*                   gPrimarySwapChain = nullptr;
+ComPtr<ID3D12CommandQueue>        gGameCommandQueue;
+ComPtr<ID3D12Device>              gGameDevice;
+ComPtr<ID3D12CommandAllocator>    gBlitAllocator;
+ComPtr<ID3D12GraphicsCommandList> gBlitCmdList;
+ComPtr<ID3D12Fence>               gSyncFence;
+HANDLE                            gSyncEvent    = nullptr;
+uint64_t                          gSyncFenceVal = 0;
+
+Gta5EnhancedAdapter               gAdapter;
+core::SessionController           gSession;
+Dx12Inspector                     gInspector;
 std::chrono::high_resolution_clock::time_point gLastFrameTime;
 
 void WaitAuxFence() {
@@ -52,12 +78,14 @@ void WaitAuxFence() {
 }
 
 void EnsureAuxPipeline(IDXGISwapChain* swapChain) {
-    if (gSessionReady.load() || !gGameCommandQueue) return;
+    if (gSessionReady.load() || !gGameCommandQueue || !swapChain) return;
     std::lock_guard<std::mutex> lock(gInitMutex);
     if (gSessionReady.load()) return;
 
     DXGI_SWAP_CHAIN_DESC sd{};
     if (FAILED(swapChain->GetDesc(&sd))) return;
+    // Ignore tiny helper/overlay swapchains
+    if (sd.BufferDesc.Width < 640 || sd.BufferDesc.Height < 360) return;
 
     if (FAILED(gGameCommandQueue->GetDevice(IID_PPV_ARGS(gGameDevice.GetAddressOf())))) return;
 
@@ -75,11 +103,16 @@ void EnsureAuxPipeline(IDXGISwapChain* swapChain) {
     gGameDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(gSyncFence.GetAddressOf()));
     gSyncEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
+    Dx12RtTracker::Instance().Initialize();
     gAdapter.Initialize(sd.OutputWindow);
     if (gSession.Initialize(gGameDevice.Get(), nullptr, &gAdapter)) {
+        // Initialize F9 inspector AFTER SessionController so WndProc restores in LIFO order.
+        gInspector.Initialize(sd.OutputWindow, gGameDevice.Get(), swapChain);
+        Dx12RtTracker::Instance().SetBackBuffers(gInspector.GetBackBufferPointers());
+        gPrimarySwapChain = swapChain;
         gLastFrameTime = std::chrono::high_resolution_clock::now();
         gSessionReady.store(true);
-        SANTOS_LOG_INFO("[GTA5E Hook] SessionController attached to live DX12 device & queue.");
+        SANTOS_LOG_INFO("[GTA5E Hook] Hybrid SessionController + RT Tracker + F9 Inspector attached.");
     }
 }
 
@@ -89,49 +122,120 @@ void STDMETHODCALLTYPE HookedExecuteCommandLists(ID3D12CommandQueue* queue,
     if (!gGameCommandQueue && queue && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         gGameCommandQueue = queue;
     }
-    gOrigExecuteCommandLists(queue, numLists, lists);
+    gOrigExecuteCmdLists(queue, numLists, lists);
+}
+
+void STDMETHODCALLTYPE HookedCreateRenderTargetView(ID3D12Device* device,
+                                                    ID3D12Resource* resource,
+                                                    const D3D12_RENDER_TARGET_VIEW_DESC* desc,
+                                                    D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+    gOrigCreateRtv(device, resource, desc, handle);
+    Dx12RtTracker::Instance().OnCreateRenderTargetView(resource, desc, handle);
+}
+
+void STDMETHODCALLTYPE HookedResourceBarrier(ID3D12GraphicsCommandList* cmdList,
+                                             UINT numBarriers,
+                                             const D3D12_RESOURCE_BARRIER* barriers) {
+    Dx12RtTracker::Instance().OnResourceBarrier(numBarriers, barriers);
+    gOrigResourceBarrier(cmdList, numBarriers, barriers);
+}
+
+void STDMETHODCALLTYPE HookedOMSetRenderTargets(ID3D12GraphicsCommandList* cmdList,
+                                                UINT numRtvs,
+                                                const D3D12_CPU_DESCRIPTOR_HANDLE* rtvDescriptors,
+                                                BOOL singleHandle,
+                                                const D3D12_CPU_DESCRIPTOR_HANDLE* dsvDescriptor) {
+    if (!singleHandle) {
+        Dx12RtTracker::Instance().OnOMSetRenderTargets(numRtvs, rtvDescriptors);
+    }
+    gOrigOMSetRenderTargets(cmdList, numRtvs, rtvDescriptors, singleHandle, dsvDescriptor);
+}
+
+HRESULT STDMETHODCALLTYPE HookedResizeBuffers(IDXGISwapChain* swapChain,
+                                              UINT bufferCount,
+                                              UINT width,
+                                              UINT height,
+                                              DXGI_FORMAT format,
+                                              UINT swapChainFlags) {
+    if (gSessionReady.load() && swapChain == gPrimarySwapChain) {
+        WaitAuxFence();
+        gInspector.OnBeforeResizeBuffers();
+        Dx12RtTracker::Instance().OnResizeBuffers();
+    }
+    return gOrigResizeBuffers(swapChain, bufferCount, width, height, format, swapChainFlags);
 }
 
 HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
     // Safety guard: never run if an online session starts mid-play
     if (AntiCheatGuard::IsOnlineSessionActive()) {
-        SANTOS_LOG_WARN("[GTA5E Hook] Online session detected during Present -> shutting down session");
         if (gSessionReady.exchange(false)) {
+            SANTOS_LOG_WARN("[GTA5E Hook] Online session detected during Present -> shutting down session");
             WaitAuxFence();
+            gInspector.Shutdown();
             gSession.Shutdown();
             gAdapter.Shutdown();
+            Dx12RtTracker::Instance().Shutdown();
+            gPrimarySwapChain = nullptr;
         }
         return gOrigPresent(swapChain, syncInterval, flags);
     }
 
     EnsureAuxPipeline(swapChain);
 
-    if (gSessionReady.load() && gGameCommandQueue && gBlitAllocator && gBlitCmdList) {
+    if (gSessionReady.load() && swapChain == gPrimarySwapChain &&
+        gGameCommandQueue && gBlitAllocator && gBlitCmdList) {
         const auto now = std::chrono::high_resolution_clock::now();
         const float dt = std::chrono::duration<float>(now - gLastFrameTime).count();
         gLastFrameTime = now;
 
-        gSession.Tick(dt);
+        gInspector.EnsureBackBuffers(swapChain);
+        Dx12RtTracker::Instance().SetBackBuffers(gInspector.GetBackBufferPointers());
 
-        // Execute TV FBO Blit only when an indoor TV FBO has been bound by Phase 2 RE hook.
+        auto& shv = ScriptHookBridge::Instance();
+        shv.SetSessionState(gSession.GetState());
+        if (shv.ConsumePendingPowerOn()) {
+            gSession.RequestPowerOn();
+        }
+
+        gSession.Tick(dt);
+        gInspector.PollToggleHotkey();
+
         TvRenderTargetDesc tvDesc{};
-        if (gAdapter.GetActiveTvRenderTarget(tvDesc)) {
+        const bool drawTv = gAdapter.ShouldRenderTvFbo(gSession.GetState()) &&
+                            gAdapter.GetActiveTvRenderTarget(tvDesc);
+        const bool drawInspector = gInspector.IsVisible();
+
+        if (drawTv || drawInspector) {
+            Dx12RtTracker::ScopedInternalRtvGuard guard;
             if (SUCCEEDED(gBlitAllocator->Reset()) &&
                 SUCCEEDED(gBlitCmdList->Reset(gBlitAllocator.Get(), nullptr))) {
-                gSession.Render(gBlitCmdList.Get());
+                if (drawTv) {
+                    gSession.Render(gBlitCmdList.Get());
+                }
+                if (drawInspector) {
+                    gInspector.RenderIfVisible(
+                        swapChain, gBlitCmdList.Get(), gSession, gAdapter, Dx12RtTracker::Instance());
+                }
                 gBlitCmdList->Close();
-                gSession.PreExecuteSync(gGameCommandQueue.Get());
+                if (drawTv) {
+                    gSession.PreExecuteSync(gGameCommandQueue.Get());
+                }
                 ID3D12CommandList* list[] = {gBlitCmdList.Get()};
-                gOrigExecuteCommandLists(gGameCommandQueue.Get(), 1, list);
+                gOrigExecuteCmdLists(gGameCommandQueue.Get(), 1, list);
                 WaitAuxFence();
             }
         }
+
+        const RpSnapshot rp = shv.GetSnapshot();
+        const bool tvHintActive = rp.tvScreenDrawTickMs > 0 &&
+                                  (GetTickCount64() - rp.tvScreenDrawTickMs) < 500;
+        Dx12RtTracker::Instance().OnEndFrame(tvHintActive);
     }
 
     return gOrigPresent(swapChain, syncInterval, flags);
 }
 
-bool AcquireVTableTargets(void*& outPresent, void*& outExecute) {
+bool AcquireVTableTargets(HookTargets& out) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = DefWindowProcW;
@@ -147,13 +251,18 @@ bool AcquireVTableTargets(void*& outPresent, void*& outExecute) {
     ComPtr<IDXGIFactory4> factory;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmdList;
     ComPtr<IDXGISwapChain1> sc1;
 
     if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) &&
         SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) {
         D3D12_COMMAND_QUEUE_DESC qd{};
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        if (SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf())))) {
+        if (SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf()))) &&
+            SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.GetAddressOf()))) &&
+            SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(cmdList.GetAddressOf())))) {
+            cmdList->Close();
             DXGI_SWAP_CHAIN_DESC1 sd{};
             sd.BufferCount = 2;
             sd.Width = 16;
@@ -164,11 +273,20 @@ bool AcquireVTableTargets(void*& outPresent, void*& outExecute) {
             sd.SampleDesc.Count = 1;
             if (SUCCEEDED(factory->CreateSwapChainForHwnd(
                     queue.Get(), dummyWnd, &sd, nullptr, nullptr, sc1.GetAddressOf()))) {
-                void** scVtable = *reinterpret_cast<void***>(sc1.Get());
-                void** qVtable  = *reinterpret_cast<void***>(queue.Get());
-                outPresent = scVtable[kSwapChainPresentIndex];
-                outExecute = qVtable[kCommandQueueExecuteIndex];
-                ok = (outPresent != nullptr && outExecute != nullptr);
+                void** scVtable  = *reinterpret_cast<void***>(sc1.Get());
+                void** qVtable   = *reinterpret_cast<void***>(queue.Get());
+                void** devVtable = *reinterpret_cast<void***>(device.Get());
+                void** clVtable  = *reinterpret_cast<void***>(cmdList.Get());
+
+                out.present         = scVtable[kSwapChainPresentIndex];
+                out.resizeBuffers   = scVtable[kSwapChainResizeBuffersIndex];
+                out.executeCmdLists = qVtable[kCommandQueueExecuteIndex];
+                out.createRtv       = devVtable[kDeviceCreateRtvIndex];
+                out.resourceBarrier = clVtable[kCmdListResourceBarrierIndex];
+                out.omSetRtvs       = clVtable[kCmdListOMSetRenderTargetsIndex];
+
+                ok = out.present && out.resizeBuffers && out.executeCmdLists &&
+                     out.createRtv && out.resourceBarrier && out.omSetRtvs;
             }
         }
     }
@@ -178,12 +296,26 @@ bool AcquireVTableTargets(void*& outPresent, void*& outExecute) {
     return ok;
 }
 
+template <typename Fn>
+bool CreateAndEnable(void* target, void* detour, Fn* orig) {
+    return MH_CreateHook(target, detour, reinterpret_cast<void**>(orig)) == MH_OK &&
+           MH_EnableHook(target) == MH_OK;
+}
+
+void DisableAndRemove(void*& target) {
+    if (target) {
+        MH_DisableHook(target);
+        MH_RemoveHook(target);
+        target = nullptr;
+    }
+}
+
 } // namespace
 
 bool Dx12Hook::Install() {
     if (gInstalled.load()) return true;
 
-    if (!AcquireVTableTargets(gPresentTarget, gExecuteTarget)) {
+    if (!AcquireVTableTargets(gTargets)) {
         SANTOS_LOG_ERR("[GTA5E Hook] Failed to acquire DX12 vtable targets");
         return false;
     }
@@ -194,44 +326,50 @@ bool Dx12Hook::Install() {
         return false;
     }
 
-    if (MH_CreateHook(gExecuteTarget, reinterpret_cast<void*>(&HookedExecuteCommandLists),
-                      reinterpret_cast<void**>(&gOrigExecuteCommandLists)) != MH_OK ||
-        MH_CreateHook(gPresentTarget, reinterpret_cast<void*>(&HookedPresent),
-                      reinterpret_cast<void**>(&gOrigPresent)) != MH_OK) {
-        SANTOS_LOG_ERR("[GTA5E Hook] MH_CreateHook failed");
-        return false;
-    }
+    const bool ok =
+        CreateAndEnable(gTargets.executeCmdLists, reinterpret_cast<void*>(&HookedExecuteCommandLists), &gOrigExecuteCmdLists) &&
+        CreateAndEnable(gTargets.createRtv,       reinterpret_cast<void*>(&HookedCreateRenderTargetView), &gOrigCreateRtv) &&
+        CreateAndEnable(gTargets.resourceBarrier, reinterpret_cast<void*>(&HookedResourceBarrier), &gOrigResourceBarrier) &&
+        CreateAndEnable(gTargets.omSetRtvs,       reinterpret_cast<void*>(&HookedOMSetRenderTargets), &gOrigOMSetRenderTargets) &&
+        CreateAndEnable(gTargets.resizeBuffers,   reinterpret_cast<void*>(&HookedResizeBuffers), &gOrigResizeBuffers) &&
+        CreateAndEnable(gTargets.present,         reinterpret_cast<void*>(&HookedPresent), &gOrigPresent);
 
-    if (MH_EnableHook(gExecuteTarget) != MH_OK || MH_EnableHook(gPresentTarget) != MH_OK) {
-        SANTOS_LOG_ERR("[GTA5E Hook] MH_EnableHook failed");
+    if (!ok) {
+        SANTOS_LOG_ERR("[GTA5E Hook] Failed to create/enable one or more DX12 hooks");
+        DisableAndRemove(gTargets.present);
+        DisableAndRemove(gTargets.resizeBuffers);
+        DisableAndRemove(gTargets.omSetRtvs);
+        DisableAndRemove(gTargets.resourceBarrier);
+        DisableAndRemove(gTargets.createRtv);
+        DisableAndRemove(gTargets.executeCmdLists);
         return false;
     }
 
     gInstalled.store(true);
-    SANTOS_LOG_INFO("[GTA5E Hook] Installed Present & ExecuteCommandLists hooks.");
+    SANTOS_LOG_INFO("[GTA5E Hook] Installed 6 DX12 hooks (Present, ResizeBuffers, ExecuteCmdLists, CreateRTV, Barrier, OMSetRTVs).");
     return true;
 }
 
 void Dx12Hook::Uninstall() {
     if (gInstalled.exchange(false)) {
-        if (gPresentTarget) {
-            MH_DisableHook(gPresentTarget);
-            MH_RemoveHook(gPresentTarget);
-            gPresentTarget = nullptr;
-        }
-        if (gExecuteTarget) {
-            MH_DisableHook(gExecuteTarget);
-            MH_RemoveHook(gExecuteTarget);
-            gExecuteTarget = nullptr;
-        }
+        DisableAndRemove(gTargets.present);
+        DisableAndRemove(gTargets.resizeBuffers);
+        DisableAndRemove(gTargets.omSetRtvs);
+        DisableAndRemove(gTargets.resourceBarrier);
+        DisableAndRemove(gTargets.createRtv);
+        DisableAndRemove(gTargets.executeCmdLists);
     }
 
     if (gSessionReady.exchange(false)) {
         WaitAuxFence();
+        // LIFO teardown: Inspector restores WndProc before SessionController removes its hook.
+        gInspector.Shutdown();
         gSession.Shutdown();
         gAdapter.Shutdown();
+        Dx12RtTracker::Instance().Shutdown();
     }
 
+    gPrimarySwapChain = nullptr;
     gBlitCmdList.Reset();
     gBlitAllocator.Reset();
     gSyncFence.Reset();

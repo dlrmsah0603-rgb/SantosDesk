@@ -29,13 +29,19 @@
 
 ---
 
-## 진행 예정 (Phase 3 — GTA V Enhanced 어댑터 리버싱)
-- [ ] `GTA5_Enhanced.exe` (`-nobattleye` 싱글플레이 오프라인 전용) 패턴 스캔 및 `adapters/gta5_enhanced/`의 `TODO(Phase2-RE)` 시그니처 구현:
-  - 실내 TV FBO 캡처 및 원본 방송 패스 스킵
-  - 플레이어 위치 및 `HDMI 2 / PC` 채널 상태 판별
-  - 온라인 세션 감지 플래그 연동 (감지 시 즉시 언로드)
-  - 오픈월드 스트리밍 스로틀 / Pre-warm 함수 연동
-- [ ] 실제 《GTA V 인핸스드》 실내 TV 렌더링·입력 전환(`F8`, `Ctrl+Alt+F8`, 패드 2단계 콤보) 통합 테스트
+## Phase 3 — GTA V Enhanced 어댑터 (하이브리드 ScriptHookV + DX12 RT 트래커)
+- [x] **동적 `ScriptHookV.dll` 브리지 구현** (`adapters/gta5_enhanced/scripthook_bridge.{hpp,cpp}`)
+  - 컴파일 타임 SDK `.lib` 의존 없이 MSVC x64 mangled export 런타임 바인딩 (미설치 시 DX12 + `F9` 인스펙터 폴백)
+  - 엄격한 RP 흐름: 실내 + 소파 착석 + TV ON → `H`로 `HDMI 2 / PC` 전환(TV 음소거) → `E` / `F8`로 부팅 (일어서면 자동 복귀)
+  - `NETWORK_IS_SESSION_STARTED` 온라인 세션 감지 연동 (감지 시 즉시 훅 세션 종료)
+  - 네이티브 기반 오픈월드 스트리밍 스로틀/프리웜(`SET_REDUCE_*_MODEL_BUDGET`, 밀도 배율 `0.0f`, `NEW_LOAD_SCENE_START_SPHERE`)
+- [x] **DX12 오프스크린 RT 트래커 및 `F9` ImGui 인스펙터 구현**
+  - `Dx12RtTracker`: `CreateRenderTargetView`, `OMSetRenderTargets`, `ResourceBarrier`, `ResizeBuffers` 추적 및 `gta5e_tv_profile.json` 자동 매칭/저장
+  - `Dx12Inspector` (`F9`, 기본 숨김): 실시간 후보 RT 테이블, `Lock`/`Save`, `Bypass RP Check (Debug)`, `Probe tvscreen`
+  - 배포/점검 스크립트 추가: [scripts/deploy_gta5e.ps1](../scripts/deploy_gta5e.ps1)
+- [ ] **실제 《GTA V 인핸스드》(`1.0.1158.16`, `-nobattleye`) 인게임 통합 테스트**
+  - `C:\Program Files\Epic Games\GTAVEnhanced`에 `ScriptHookV.dll` + `dinput8.dll` 설치 후 `scripts/deploy_gta5e.ps1` 실행
+  - `F9` 인스펙터로 실내 TV FBO(`tvscreen`) 확정·프로필 저장, `H` → `E`/`F8` → `ACTIVE_PC` → `Ctrl+Alt+F8` / 패드 2단계 콤보 검증
 
 ---
 

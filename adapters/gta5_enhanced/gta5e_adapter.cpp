@@ -1,4 +1,6 @@
 #include "gta5e_adapter.hpp"
+#include "dx12_rt_tracker.hpp"
+#include "scripthook_bridge.hpp"
 #include "santos/logger.hpp"
 #include "santos/pattern_scanner.hpp"
 
@@ -35,7 +37,7 @@ bool Gta5EnhancedAdapter::ResolvePatterns() {
 
     const bool ok = (tvRenderPassFn_ != nullptr);
     if (!ok) {
-        SANTOS_LOG_INFO("[GTA5E] PatternScanner placeholders pending Phase 2 RE; adapter running in stub mode.");
+        SANTOS_LOG_INFO("[GTA5E] Running hybrid ScriptHookV + DX12 RT Tracker mode (no hardcoded offsets).");
     }
     return ok;
 }
@@ -51,49 +53,40 @@ void Gta5EnhancedAdapter::ClearInterceptedTvTarget() {
 }
 
 bool Gta5EnhancedAdapter::GetActiveTvRenderTarget(TvRenderTargetDesc& outDesc) {
-    std::lock_guard<std::mutex> lock(targetMutex_);
-    if (!activeTvTarget_.resource || activeTvTarget_.width == 0 || activeTvTarget_.height == 0) {
-        // TODO(Phase2-RE): Automatically capture indoor TV FBO from intercepted RAGE render target pass.
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(targetMutex_);
+        if (activeTvTarget_.resource && activeTvTarget_.width > 0 && activeTvTarget_.height > 0) {
+            outDesc = activeTvTarget_;
+            return true;
+        }
     }
-    outDesc = activeTvTarget_;
-    return true;
+    return Dx12RtTracker::Instance().ResolveActiveTvTarget(outDesc);
 }
 
 void Gta5EnhancedAdapter::SetSkipOriginalTvPass(bool skip) {
     skipOriginalTvPass_.store(skip);
-    // TODO(Phase2-RE): Gate original indoor TV broadcast draw pass using tvRenderPassFn_ detour.
+    ScriptHookBridge::Instance().SetSkipOriginalTvPass(skip);
 }
 
 bool Gta5EnhancedAdapter::IsOnPcChannel() const {
-    if (!activeChannelState_) {
-        // TODO(Phase2-RE): Read player proximity & selected TV channel ("HDMI 2 / PC").
-        return false;
-    }
-    return false;
+    return ScriptHookBridge::Instance().IsOnPcChannel();
+}
+
+bool Gta5EnhancedAdapter::ShouldRenderTvFbo(SessionState state) const noexcept {
+    return (state != SessionState::NoSignal) || IsOnPcChannel();
 }
 
 void Gta5EnhancedAdapter::RenderTurnOnPromptUI(ID3D12GraphicsCommandList*,
-                                               SessionState currentState) {
-    if (currentState == SessionState::NoSignal && IsOnPcChannel()) {
-        // TODO(Phase2-RE): Draw native HUD / minimal ImGui prompt ("[E / F8] 컴퓨터 켜기").
-    }
+                                               SessionState) {
+    // Native help prompts are displayed safely on the ScriptHookV fiber (ScriptHookBridge).
 }
 
 void Gta5EnhancedAdapter::ThrottleWorldStreaming(bool throttle) {
-    if (!streamingBudgetFn_) {
-        SANTOS_LOG_DBG("[GTA5E] ThrottleWorldStreaming(%d) stub (pending Phase 2 RE)", throttle ? 1 : 0);
-        return;
-    }
-    // TODO(Phase2-RE): Adjust RAGE streaming budget while player is in ACTIVE_PC state.
+    ScriptHookBridge::Instance().SetThrottleStreaming(throttle);
 }
 
 void Gta5EnhancedAdapter::PrewarmWorldStreaming() {
-    if (!streamingBudgetFn_) {
-        SANTOS_LOG_DBG("[GTA5E] PrewarmWorldStreaming() stub (pending Phase 2 RE)");
-        return;
-    }
-    // TODO(Phase2-RE): Trigger open-world streaming pre-warm during SHUTTING_DOWN animation.
+    ScriptHookBridge::Instance().RequestPrewarmStreaming();
 }
 
 } // namespace santos::gta5e

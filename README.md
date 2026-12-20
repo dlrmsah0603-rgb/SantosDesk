@@ -65,11 +65,20 @@ cmake --build build --config Debug --parallel
 - **패드 1단계(일시 게임 복귀):** `LB + RB + Back` 짧게 탭
 - **패드 2단계(PC 완전 종료):** `LB + RB + Back` 1.5초 이상 홀드 또는 `LB + RB + Start`
 
-## GTA V Enhanced 어댑터 주의사항
+## GTA V Enhanced 어댑터 주의사항 및 배포
 
 - `SantosDesk.Adapter.GTA5E.asi`는 **싱글플레이 오프라인(`-nobattleye`) 전용**입니다.
-- `-nobattleye` 인자가 없거나 BattlEye/온라인 세션이 감지되면 즉시 언로드됩니다.
-- 현재 `adapters/gta5_enhanced/`에는 추측성 메모리 오프셋이나 해시를 포함하지 않으며, `PatternScanner`와 `TODO(Phase2-RE)` 스텁으로 준비되어 있습니다.
+- `-nobattleye` 인자가 없거나 BattlEye/온라인 세션(`NETWORK_IS_SESSION_STARTED`)이 감지되면 즉시 언로드됩니다.
+- **하이브리드 구조:** 동적 `ScriptHookV.dll` 런타임 브리지(RP 상태·프롬프트·스트리밍 스로틀/프리웜·온라인 감지) + DX12 오프스크린 RT 트래커(`CreateRenderTargetView`, `OMSetRenderTargets`, `ResourceBarrier`, `ResizeBuffers`) + 기본 숨김 **`F9` ImGui RT 인스펙터**.
+- **인게임 조작 (엄격한 RP 모드):**
+  - 실내 소파 착석 + TV ON → **`H`**: `HDMI 2 / PC` 전환 (TV 음소거 + 안내 표시)
+  - `HDMI 2 / PC` 선택 상태 → **`E`** 또는 **`F8`**: 가상 PC 부팅
+  - 개발/검증용 오버레이: **`F9`** (RT 후보 확인, `Lock`/`Save`, `Bypass RP Check (Debug)`)
+- **배포 스크립트:**
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy_gta5e.ps1
+```
 
 ## 주요 설정
 

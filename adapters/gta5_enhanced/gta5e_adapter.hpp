@@ -28,10 +28,11 @@ public:
     void ThrottleWorldStreaming(bool throttle) override;
     void PrewarmWorldStreaming() override;
 
-    // Hook bridge for Phase 2 RE once the indoor TV FBO resource is intercepted.
+    // Hook bridge for Phase 3 hybrid RT tracker / RE hook.
     void SetInterceptedTvTarget(const TvRenderTargetDesc& desc);
     void ClearInterceptedTvTarget();
     bool ShouldSkipOriginalTvPass() const noexcept { return skipOriginalTvPass_.load(); }
+    bool ShouldRenderTvFbo(SessionState state) const noexcept;
 
 private:
     bool ResolvePatterns();
