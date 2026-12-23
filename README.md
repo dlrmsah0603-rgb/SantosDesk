@@ -5,7 +5,9 @@ Windows 11 x64 환경에서 **《GTA V 인핸스드(Enhanced, DirectX 12)》**�
 추후 **《GTA VI》 PC판**으로의 빠른 이식과 **에뮬레이터(`HDMI 1 / Console`)** 확장을 고려해 OS/데스크톱 제어, 범용 DX12 렌더링 코어, 게임 어댑터를 완전히 분리했습니다.
 
 > **links**
-> [Nexus Mods](https://www.nexusmods.com/gta5enhanced/mods/2235) 
+> 
+> [Nexus Mods](https://www.nexusmods.com/gta5enhanced/mods/2235)
+> 
 > [GTA5-Mods](https://www.gta5-mods.com/ko/scripts/santosdesk)
 
 ## 아키텍처
