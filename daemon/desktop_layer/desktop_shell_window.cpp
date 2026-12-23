@@ -1131,7 +1131,7 @@ void DesktopShellWindow::Render() {
 
     // Subtle bottom-right watermark
     if (watermarkFormat_) {
-        const wchar_t wm[] = L"SantosDesk  •  Isolated Virtual Desktop";
+        const wchar_t wm[] = L"SantosDesk  •  독립 가상 바탕화면";
         renderTarget_->DrawText(
             wm, static_cast<UINT32>(wcslen(wm)), watermarkFormat_.Get(),
             D2D1::RectF(sz.width - 420.0f, sz.height - 44.0f, sz.width - 20.0f, sz.height - 14.0f),

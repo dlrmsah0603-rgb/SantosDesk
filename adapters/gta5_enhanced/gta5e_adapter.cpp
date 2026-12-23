@@ -73,7 +73,7 @@ bool Gta5EnhancedAdapter::IsOnPcChannel() const {
 }
 
 bool Gta5EnhancedAdapter::ShouldRenderTvFbo(SessionState state) const noexcept {
-    return (state != SessionState::NoSignal) || IsOnPcChannel();
+    return (state != SessionState::NoSignal) || ScriptHookBridge::Instance().IsHdmiStandbyActive();
 }
 
 void Gta5EnhancedAdapter::RenderTurnOnPromptUI(ID3D12GraphicsCommandList*,

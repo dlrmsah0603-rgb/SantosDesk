@@ -48,6 +48,10 @@ public:
                        const SharedTextureView* sourceView,
                        const PointerOverlayState* pointerState);
 
+    // Clears the TV FBO to solid black (used when turning TV completely off).
+    void ClearTvFboBlack(ID3D12GraphicsCommandList* cmdList,
+                         const TvRenderTargetDesc& target);
+
 private:
     bool CreateRootSignature();
     bool EnsurePipelinesForFormat(DXGI_FORMAT rtvFormat);

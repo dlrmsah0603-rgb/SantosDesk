@@ -12,6 +12,32 @@ namespace santos::gta5e {
 
 namespace {
 Dx12Inspector* gActiveInspector = nullptr;
+
+const char* SessionStateToKo(SessionState state) noexcept {
+    switch (state) {
+        case SessionState::NoSignal:     return "대기 (NO_SIGNAL)";
+        case SessionState::Booting:      return "부팅 중 (BOOTING)";
+        case SessionState::ActivePc:     return "내 PC 활성 (ACTIVE_PC)";
+        case SessionState::ShuttingDown: return "종료 중 (SHUTTING_DOWN)";
+        default:                         return "알 수 없음";
+    }
+}
+
+void LoadKoreanImGuiFont(ImGuiIO& io) {
+    const char* candidates[] = {
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "C:\\Windows\\Fonts\\malgunbd.ttf",
+        "C:\\Windows\\Fonts\\gulim.ttc"
+    };
+    for (const char* path : candidates) {
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+            if (io.Fonts->AddFontFromFileTTF(path, 17.0f, nullptr, io.Fonts->GetGlyphRangesKorean())) {
+                return;
+            }
+        }
+    }
+    io.Fonts->AddFontDefault();
+}
 } // namespace
 
 Dx12Inspector::~Dx12Inspector() {
@@ -58,10 +84,11 @@ bool Dx12Inspector::Initialize(HWND gameWindow, ID3D12Device* device, IDXGISwapC
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    LoadKoreanImGuiFont(io);
     if (sd.BufferDesc.Width >= 2560) {
-        io.FontGlobalScale = 1.6f;
+        io.FontGlobalScale = 1.45f;
     } else if (sd.BufferDesc.Width >= 1920) {
-        io.FontGlobalScale = 1.25f;
+        io.FontGlobalScale = 1.15f;
     }
     ImGui::StyleColorsDark();
     ImGui::GetStyle().WindowRounding = 8.0f;
@@ -212,13 +239,13 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
     ID3D12Resource* lockedRes = tracker.GetLockedResource();
 
     ImGui::SetNextWindowPos(ImVec2(80, 340), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(820, 560), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("SantosDesk GTA5E Inspector [F9]", nullptr)) {
-        ImGui::Text("Session: %s  |  IPC: %s  |  ScriptHookV: %s",
-                    ToString(state),
-                    session.IsDaemonConnected() ? "Connected" : "Disconnected",
-                    rp.scriptHookLoaded ? "Loaded" : "Missing");
-        ImGui::Text("RP: Indoors=%d  TVCh=%d  Seated=%d  HDMI2=%d  tvscreen=%d (id=%d)  Online=%d",
+    ImGui::SetNextWindowSize(ImVec2(860, 560), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("SantosDesk GTA5E 인스펙터 [F9]", nullptr)) {
+        ImGui::Text("세션: %s  |  IPC: %s  |  ScriptHookV: %s",
+                    SessionStateToKo(state),
+                    session.IsDaemonConnected() ? "연결됨" : "연결 끊김",
+                    rp.scriptHookLoaded ? "로드됨" : "미설치");
+        ImGui::Text("RP 상태: 실내=%d  TV채널=%d  착석=%d  HDMI2=%d  tvscreen=%d (id=%d)  온라인=%d",
                     rp.isIndoors ? 1 : 0,
                     rp.tvChannel,
                     rp.isSeatedWatchingTv ? 1 : 0,
@@ -226,7 +253,7 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
                     rp.tvScreenRegistered ? 1 : 0,
                     rp.tvScreenRenderId,
                     rp.onlineSession ? 1 : 0);
-        ImGui::Text("Streaming: Throttled=%d  Prewarm=%d  Adapter=%s",
+        ImGui::Text("스트리밍: 스로틀=%d  프리웜=%d  어댑터=%s",
                     rp.streamingThrottled ? 1 : 0,
                     rp.prewarmActive ? 1 : 0,
                     adapter.GetAdapterId());
@@ -234,54 +261,54 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
         ImGui::Separator();
 
         bool bypass = rp.bypassRpCheck;
-        if (ImGui::Checkbox("Bypass RP", &bypass)) {
+        if (ImGui::Checkbox("RP 조건 우회", &bypass)) {
             ScriptHookBridge::Instance().SetBypassRpCheck(bypass);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Toggle HDMI2")) {
+        if (ImGui::Button("HDMI2 전환")) {
             ScriptHookBridge::Instance().ToggleHdmiPcChannel();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Probe tvscreen")) {
+        if (ImGui::Button("tvscreen 프로브")) {
             ScriptHookBridge::Instance().RequestProbeTvScreen();
         }
 
         bool probeAll = probeAll512_.load();
-        if (ImGui::Checkbox("Probe ALL 512x256/512", &probeAll)) {
+        if (ImGui::Checkbox("512x256/512 전체 프로브", &probeAll)) {
             probeAll512_.store(probeAll);
             SANTOS_LOG_INFO("[Inspector] Probe ALL 512x256/512 -> %d", probeAll ? 1 : 0);
         }
         ImGui::SameLine();
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("Power On [F8]")) {
+            if (ImGui::Button("전원 켜기 [F8]")) {
                 session.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("Power Off [F8]")) {
+            if (ImGui::Button("전원 끄기 [F8]")) {
                 session.RequestPowerOff();
             }
         }
 
         ImGui::Separator();
         if (profile.valid) {
-            ImGui::Text("Saved TV Profile: %ux%u  %s",
+            ImGui::Text("저장된 TV 프로필: %ux%u  %s",
                         profile.width, profile.height,
                         Dx12RtTracker::FormatToShortName(profile.format));
             ImGui::SameLine();
-            if (ImGui::Button("Clear Profile")) {
+            if (ImGui::Button("프로필 삭제")) {
                 tracker.ClearProfile();
             }
         } else {
-            ImGui::TextDisabled("Saved TV Profile: (none - auto-detecting)");
+            ImGui::TextDisabled("저장된 TV 프로필: (없음 - 자동 탐지 중)");
         }
         if (lockedRes) {
             ImGui::SameLine();
-            if (ImGui::Button("Unlock Target")) {
+            if (ImGui::Button("타겟 고정 해제")) {
                 tracker.Unlock();
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Dump RTs to Log")) {
+        if (ImGui::Button("후보 RT 로그 출력")) {
             const auto dump = tracker.SnapshotCandidates();
             SANTOS_LOG_INFO("[Inspector] === Dumping %zu candidate RTs ===", dump.size());
             for (size_t i = 0; i < dump.size(); ++i) {
@@ -302,13 +329,13 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit,
                               ImVec2(0, 320))) {
-            ImGui::TableSetupColumn("Size");
-            ImGui::TableSetupColumn("Format");
-            ImGui::TableSetupColumn("State");
-            ImGui::TableSetupColumn("Binds");
-            ImGui::TableSetupColumn("Score");
-            ImGui::TableSetupColumn("Lock");
-            ImGui::TableSetupColumn("Profile");
+            ImGui::TableSetupColumn("해상도");
+            ImGui::TableSetupColumn("포맷");
+            ImGui::TableSetupColumn("상태");
+            ImGui::TableSetupColumn("바인딩");
+            ImGui::TableSetupColumn("점수");
+            ImGui::TableSetupColumn("고정");
+            ImGui::TableSetupColumn("프로필");
             ImGui::TableHeadersRow();
 
             for (size_t i = 0; i < candidates.size(); ++i) {
@@ -331,12 +358,12 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
                 }
                 ImGui::TableNextColumn();
                 const bool isLocked = (c.resource == lockedRes);
-                if (ImGui::SmallButton(isLocked ? "Unlock" : "Lock")) {
+                if (ImGui::SmallButton(isLocked ? "해제" : "고정")) {
                     if (isLocked) tracker.Unlock();
                     else tracker.LockResource(c.resource);
                 }
                 ImGui::TableNextColumn();
-                if (ImGui::SmallButton("Save")) {
+                if (ImGui::SmallButton("저장")) {
                     tracker.SaveProfile(c.width, c.height, c.format);
                 }
                 ImGui::PopID();

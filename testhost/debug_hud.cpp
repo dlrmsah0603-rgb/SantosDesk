@@ -42,6 +42,32 @@ void OpenWebDashboard(uint32_t port) {
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+const char* SessionStateToKo(SessionState state) noexcept {
+    switch (state) {
+        case SessionState::NoSignal:     return "대기 (NO_SIGNAL)";
+        case SessionState::Booting:      return "부팅 중 (BOOTING)";
+        case SessionState::ActivePc:     return "내 PC 활성 (ACTIVE_PC)";
+        case SessionState::ShuttingDown: return "종료 중 (SHUTTING_DOWN)";
+        default:                         return "알 수 없음";
+    }
+}
+
+void LoadKoreanImGuiFont(ImGuiIO& io) {
+    const char* candidates[] = {
+        "C:\\Windows\\Fonts\\malgun.ttf",
+        "C:\\Windows\\Fonts\\malgunbd.ttf",
+        "C:\\Windows\\Fonts\\gulim.ttc"
+    };
+    for (const char* path : candidates) {
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+            if (io.Fonts->AddFontFromFileTTF(path, 16.0f, nullptr, io.Fonts->GetGlyphRangesKorean())) {
+                return;
+            }
+        }
+    }
+    io.Fonts->AddFontDefault();
+}
+
 } // namespace
 
 DebugHud::~DebugHud() {
@@ -63,6 +89,7 @@ bool DebugHud::Initialize(HWND hwnd, ID3D12Device* device, DXGI_FORMAT rtvFormat
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    LoadKoreanImGuiFont(io);
     ImGui::StyleColorsDark();
 
     ImGuiStyle& style = ImGui::GetStyle();
@@ -112,64 +139,64 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
     RuntimeConfig cfg = controller.GetConfig();
 
     ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(340, 0), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("SantosDesk TestHost Control", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("State: %s", ToString(state));
-        ImGui::Text("Channel: %s", ToString(controller.GetChannel()));
-        ImGui::Text("Daemon IPC: %s", controller.IsDaemonConnected() ? "Connected" : "Disconnected");
-        ImGui::Text("Display: %s",
-                    tel.isVirtualDisplay ? "Virtual (MttVDD)"
-                    : (tel.isFallbackDisplay ? "Fallback Monitor" : "Idle"));
-        ImGui::Text("Capture: %.1f fps  (%.2f ms)", tel.fps, tel.captureMs);
+    ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("SantosDesk TestHost 제어", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("상태: %s", SessionStateToKo(state));
+        ImGui::Text("채널: %s", ToString(controller.GetChannel()));
+        ImGui::Text("데몬 IPC: %s", controller.IsDaemonConnected() ? "연결됨" : "연결 끊김");
+        ImGui::Text("디스플레이: %s",
+                    tel.isVirtualDisplay ? "가상 모니터 (MttVDD)"
+                    : (tel.isFallbackDisplay ? "폴백 모니터" : "대기 중"));
+        ImGui::Text("캡처: %.1f fps  (%.2f ms)", tel.fps, tel.captureMs);
         ImGui::Text("VRAM: %.0f / %.0f MB", tel.vramUsageMb, tel.vramBudgetMb);
-        ImGui::Text("Streaming: %s", adapter.GetStreamingStatusText());
+        ImGui::Text("스트리밍: %s", adapter.GetStreamingStatusText());
 
         ImGui::Separator();
 
         bool onPcChannel = adapter.IsOnPcChannel();
-        if (ImGui::Checkbox("HDMI 2 / PC Channel Active", &onPcChannel)) {
+        if (ImGui::Checkbox("HDMI 2 / PC 채널 활성", &onPcChannel)) {
             adapter.SetOnPcChannel(onPcChannel);
         }
 
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("Power On TV [F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button("TV 전원 켜기 [F8]", ImVec2(-1, 32))) {
                 controller.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("Power Off TV [F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button("TV 전원 끄기 [F8]", ImVec2(-1, 32))) {
                 controller.RequestPowerOff();
             }
-            if (ImGui::Button("Release Cursor (Ctrl+Alt+F8)", ImVec2(-1, 0))) {
+            if (ImGui::Button("커서 해제 (Ctrl+Alt+F8)", ImVec2(-1, 0))) {
                 controller.SetInputCapturePaused(true);
             }
         } else {
-            ImGui::TextDisabled("Transitioning (%s)...", ToString(state));
+            ImGui::TextDisabled("전환 중 (%s)...", SessionStateToKo(state));
         }
 
         ImGui::Separator();
         bool changed = false;
-        changed |= ImGui::Checkbox("FSR RCAS Sharpening", &cfg.rcasEnabled);
-        changed |= ImGui::SliderFloat("RCAS Sharpness", &cfg.rcasSharpness, 0.0f, 1.0f, "%.2f");
-        changed |= ImGui::Checkbox("HDR10 Output (PQ)", &cfg.hdrOutput);
-        changed |= ImGui::Checkbox("VRAM Trim on Boot", &cfg.vramTrimEnabled);
-        changed |= ImGui::Checkbox("Clip Cursor on Fallback", &cfg.lockCursorOnFallback);
-        changed |= ImGui::Checkbox("Require Virtual Display (MttVDD Only)", &cfg.requireVirtualDisplay);
-        changed |= ImGui::Checkbox("Cover Taskbar", &cfg.coverTaskbar);
+        changed |= ImGui::Checkbox("FSR RCAS 선명화", &cfg.rcasEnabled);
+        changed |= ImGui::SliderFloat("RCAS 선명도", &cfg.rcasSharpness, 0.0f, 1.0f, "%.2f");
+        changed |= ImGui::Checkbox("HDR10 출력 (PQ)", &cfg.hdrOutput);
+        changed |= ImGui::Checkbox("부팅 시 VRAM 정리", &cfg.vramTrimEnabled);
+        changed |= ImGui::Checkbox("폴백 시 커서 가두기", &cfg.lockCursorOnFallback);
+        changed |= ImGui::Checkbox("가상 모니터 전용 강제 (MttVDD)", &cfg.requireVirtualDisplay);
+        changed |= ImGui::Checkbox("작업표시줄 덮기", &cfg.coverTaskbar);
         if (changed) {
             controller.SetConfig(cfg);
         }
 
         ImGui::Separator();
         if (!controller.IsDaemonConnected()) {
-            if (ImGui::Button("Launch Daemon", ImVec2(150, 0))) {
+            if (ImGui::Button("데몬 실행", ImVec2(160, 0))) {
                 LaunchDaemonSibling();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reconnect IPC", ImVec2(150, 0))) {
+            if (ImGui::Button("IPC 재연결", ImVec2(160, 0))) {
                 controller.TryConnectDaemon();
             }
         } else {
-            if (ImGui::Button("Open Web UI (:28500)", ImVec2(-1, 0))) {
+            if (ImGui::Button("웹 제어판 열기 (:28500)", ImVec2(-1, 0))) {
                 OpenWebDashboard(cfg.webPort);
             }
         }
@@ -185,7 +212,7 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
         ImGui::Begin("##TurnOnPrompt", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-        ImGui::Text("[E / F8] Turn On Virtual PC (HDMI 2 / PC)");
+        ImGui::Text("[E / F8] 내 PC 켜기 (HDMI 2 / PC)");
         ImGui::End();
     }
 }

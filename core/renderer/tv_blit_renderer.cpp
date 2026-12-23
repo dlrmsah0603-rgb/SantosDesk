@@ -654,4 +654,47 @@ void TvBlitRenderer::RenderToTvFbo(ID3D12GraphicsCommandList* cmdList,
     }
 }
 
+void TvBlitRenderer::ClearTvFboBlack(ID3D12GraphicsCommandList* cmdList,
+                                     const TvRenderTargetDesc& target) {
+    if (!cmdList || !device_ || !rtvHeap_ || !target.resource ||
+        target.width == 0 || target.height == 0) {
+        return;
+    }
+
+    const bool needsBarrier = (target.currentState != D3D12_RESOURCE_STATE_RENDER_TARGET);
+    if (needsBarrier) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = target.resource;
+        b.Transition.StateBefore = target.currentState;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmdList->ResourceBarrier(1, &b);
+    }
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = target.rtvHandle;
+    if (rtv.ptr == 0) {
+        rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
+        rtv.ptr += static_cast<SIZE_T>(rtvSlot_) * rtvIncSize_;
+        rtvSlot_ = (rtvSlot_ + 1u) % 16u;
+        D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
+        rtvDesc.Format = target.format;
+        rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        device_->CreateRenderTargetView(target.resource, &rtvDesc, rtv);
+    }
+
+    constexpr float kBlack[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    cmdList->ClearRenderTargetView(rtv, kBlack, 0, nullptr);
+
+    if (needsBarrier) {
+        D3D12_RESOURCE_BARRIER restore{};
+        restore.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        restore.Transition.pResource = target.resource;
+        restore.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        restore.Transition.StateAfter = target.currentState;
+        restore.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmdList->ResourceBarrier(1, &restore);
+    }
+}
+
 } // namespace santos::core

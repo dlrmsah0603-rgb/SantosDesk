@@ -196,8 +196,17 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
         if (shv.ConsumePendingPowerOn()) {
             gSession.RequestPowerOn();
         }
+        if (shv.ConsumePendingResumePcControl()) {
+            if (gSession.GetState() == SessionState::ActivePc && gSession.IsInputCapturePaused()) {
+                gSession.SetInputCapturePaused(false);
+            }
+        }
 
         gSession.Tick(dt);
+        if (gSession.ConsumeForceExitToFreeRoam()) {
+            shv.ForceExitStandby();
+        }
+        shv.SetFreeRoamMode(gSession.GetState() == SessionState::ActivePc && gSession.IsInputCapturePaused());
         gInspector.PollToggleHotkey();
         const bool inspectorVisible = gInspector.IsVisible();
         static bool gPausedForInspector = false;
@@ -217,13 +226,27 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
         const bool hasManualLock = (Dx12RtTracker::Instance().GetLockedResource() != nullptr);
         const bool wantsTv = gAdapter.ShouldRenderTvFbo(gSession.GetState()) ||
                              (inspectorVisible && (hasManualLock || probeAll512));
-        const auto tvTargets = wantsTv
+
+        // When turning TV/PC completely off (not switching back to live GTA TV), clear TV FBO to solid black
+        // for a few frames so no frozen last frame remains on the in-world TV mesh.
+        static bool gPrevWantsTv = false;
+        static int  gBlankTvFramesRemaining = 0;
+        if (gPrevWantsTv && !wantsTv && !shv.IsReopeningGtaTv()) {
+            gBlankTvFramesRemaining = 8;
+        } else if (wantsTv) {
+            gBlankTvFramesRemaining = 0;
+        }
+        gPrevWantsTv = wantsTv;
+        const bool blankTvNow = !wantsTv && (gBlankTvFramesRemaining > 0);
+
+        const auto tvTargets = (wantsTv || blankTvNow)
             ? Dx12RtTracker::Instance().ResolveMatchingTvTargets(probeAll512)
             : std::vector<TvRenderTargetDesc>{};
-        const bool drawTv = !tvTargets.empty();
+        const bool drawTv = wantsTv && !tvTargets.empty();
+        const bool clearTvBlack = blankTvNow && !tvTargets.empty();
         const bool drawInspector = inspectorVisible;
 
-        if (drawTv || drawInspector) {
+        if (drawTv || clearTvBlack || drawInspector) {
             Dx12RtTracker::ScopedInternalRtvGuard guard;
             if (SUCCEEDED(gBlitAllocator->Reset()) &&
                 SUCCEEDED(gBlitCmdList->Reset(gBlitAllocator.Get(), nullptr))) {
@@ -247,6 +270,13 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
                         gSession.Render(gBlitCmdList.Get());
                     }
                     gAdapter.ClearInterceptedTvTarget();
+                } else if (clearTvBlack) {
+                    for (const auto& t : tvTargets) {
+                        gAdapter.SetInterceptedTvTarget(t);
+                        gSession.RenderBlackout(gBlitCmdList.Get());
+                    }
+                    gAdapter.ClearInterceptedTvTarget();
+                    --gBlankTvFramesRemaining;
                 }
                 if (drawInspector) {
                     gInspector.RenderIfVisible(
@@ -260,12 +290,16 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
                 gOrigExecuteCmdLists(gGameCommandQueue.Get(), 1, list);
                 WaitAuxFence();
             }
+        } else if (blankTvNow) {
+            --gBlankTvFramesRemaining;
         }
 
         const RpSnapshot rp = shv.GetSnapshot();
         const bool tvHintActive = rp.tvScreenDrawTickMs > 0 &&
                                   (GetTickCount64() - rp.tvScreenDrawTickMs) < 500;
-        const bool keepTvCandidatesAlive = (gSession.GetState() != SessionState::NoSignal);
+        const bool keepTvCandidatesAlive = (gSession.GetState() != SessionState::NoSignal) ||
+                                           shv.IsHdmiStandbyActive() ||
+                                           (gBlankTvFramesRemaining > 0);
         Dx12RtTracker::Instance().OnEndFrame(tvHintActive, keepTvCandidatesAlive);
     }
 

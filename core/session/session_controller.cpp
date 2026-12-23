@@ -46,8 +46,11 @@ bool SessionController::Initialize(ID3D12Device* d3d12Device,
             RequestPowerOff();
         },
         [this]() {
-            SANTOS_LOG_WARN("[Session] Emergency escape -> cursor & focus released");
-            SetInputCapturePaused(true);
+            SANTOS_LOG_WARN("[Session] Emergency escape (Ctrl+Alt+F8) -> force power off to free-roam");
+            pendingForceExitToFreeRoam_.store(true);
+            inputGuard_.ForceReleaseCursor();
+            inputGuard_.RestoreGameFocus();
+            RequestPowerOff();
         });
 
     TryConnectDaemon();
@@ -139,8 +142,11 @@ void SessionController::TransitionTo(SessionState newState) {
     } else {
         renderer_.ClearBoundSource();
         inputGuard_.SetActivePcCapture(false, {}, false);
-        if (newState == SessionState::NoSignal && prevState == SessionState::ShuttingDown) {
-            inputGuard_.RestoreGameFocus();
+        if (newState == SessionState::NoSignal) {
+            inputPausedByUser_ = false;
+            if (prevState == SessionState::ShuttingDown) {
+                inputGuard_.RestoreGameFocus();
+            }
         }
     }
 
@@ -172,6 +178,11 @@ void SessionController::RequestPowerOff() {
         return;
     }
 
+    // If shutting down while already in free-roam (Alt+F8), keep free-roam instead of snapping back to standby.
+    if (cur == SessionState::ActivePc && inputPausedByUser_) {
+        pendingForceExitToFreeRoam_.store(true);
+    }
+
     TransitionTo(SessionState::ShuttingDown);
 
     // Immediately restore open-world streaming, release cursor, and bring game back to foreground
@@ -194,11 +205,30 @@ void SessionController::TogglePower() {
 }
 
 void SessionController::SetInputCapturePaused(bool paused) {
+    const bool prevPaused = inputPausedByUser_;
     inputPausedByUser_ = paused;
     if (state_.load() == SessionState::ActivePc) {
         const RuntimeConfig cfg = GetConfig();
-        const bool shouldClip = !paused && (!displayTarget_.isFallback || cfg.lockCursorOnFallback);
-        inputGuard_.SetActivePcCapture(!paused, displayTarget_.desktopRect, shouldClip);
+        if (paused) {
+            inputGuard_.SetActivePcCapture(false, {}, false);
+            inputGuard_.ForceReleaseCursor();
+            inputGuard_.RestoreGameFocus();
+            if (!prevPaused) {
+                SANTOS_LOG_INFO("[Session] Entered free-roam mode (screen remains active; press E near TV to resume)");
+            }
+        } else {
+            const bool shouldClip = !displayTarget_.isFallback || cfg.lockCursorOnFallback;
+            AllowSetForegroundWindow(ASFW_ANY);
+            inputGuard_.SetActivePcCapture(true, displayTarget_.desktopRect, shouldClip);
+            if (ipc_.IsConnected()) {
+                nlohmann::json payload = telemetry_;
+                payload["activateShell"] = true;
+                ipc_.SendFireAndForget(IpcMessageType::StateChanged, payload);
+            }
+            if (prevPaused) {
+                SANTOS_LOG_INFO("[Session] Resumed virtual PC control from free-roam mode");
+            }
+        }
     } else {
         inputGuard_.ForceReleaseCursor();
     }
@@ -330,14 +360,24 @@ void SessionController::Tick(float deltaSec) {
     inputGuard_.PollHotkeys();
     inputGuard_.MaintainClipCursor();
 
-    // 2. Toggle power on plain F8 edge (without Ctrl+Alt)
-    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool alt  = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    const bool f8   = !ctrl && !alt && ((GetAsyncKeyState(VK_F8) & 0x8000) != 0);
-    if (f8 && !f8DownPrev_.exchange(f8)) {
+    // 2. Plain F8 -> toggle power; Alt+F8 (while ActivePc) -> enter free-roam (screen stays ON, return via E)
+    const bool ctrl  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool f8Raw = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    const bool f8    = !ctrl && !alt && f8Raw;
+    if (f8 && !f8DownPrev_.exchange(true)) {
         TogglePower();
     } else if (!f8) {
         f8DownPrev_.store(false);
+    }
+
+    const bool altF8 = !ctrl && alt && f8Raw;
+    if (altF8 && !altF8DownPrev_.exchange(true)) {
+        if (state_.load() == SessionState::ActivePc && !inputPausedByUser_) {
+            SetInputCapturePaused(true);
+        }
+    } else if (!altF8) {
+        altF8DownPrev_.store(false);
     }
 
     // 3. Drive state machine
@@ -409,6 +449,17 @@ void SessionController::Render(ID3D12GraphicsCommandList* cmdList) {
     }
 
     gameAdapter_->RenderTurnOnPromptUI(cmdList, cur);
+}
+
+void SessionController::RenderBlackout(ID3D12GraphicsCommandList* cmdList) {
+    if (!gameAdapter_ || !cmdList) return;
+
+    TvRenderTargetDesc tvDesc{};
+    if (!gameAdapter_->GetActiveTvRenderTarget(tvDesc)) {
+        return;
+    }
+
+    renderer_.ClearTvFboBlack(cmdList, tvDesc);
 }
 
 void SessionController::PublishTelemetryIfDue(float deltaSec) {

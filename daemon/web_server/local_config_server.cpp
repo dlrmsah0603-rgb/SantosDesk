@@ -14,7 +14,7 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>SantosDesk — Remote Control</title>
+<title>SantosDesk — 원격 제어판</title>
 <style>
   :root { color-scheme: dark; --bg:#0b1120; --card:#131c31; --border:#253351; --accent:#3b82f6; --danger:#ef4444; --text:#e2e8f0; --muted:#94a3b8; }
   * { box-sizing:border-box; font-family: "Segoe UI", system-ui, sans-serif; }
@@ -50,43 +50,43 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>SantosDesk Control Panel</h1>
-    <div class="sub">GTA V Enhanced (DX12) Indoor Virtual Desktop • Live Tuning</div>
+    <h1>SantosDesk 제어판</h1>
+    <div class="sub">GTA V 인핸스드 (DX12) 실내 가상 데스크톱 • 실시간 설정</div>
     <div class="grid">
-      <div class="stat"><div class="k">Session State</div><div class="v" id="st-state">-</div></div>
-      <div class="stat"><div class="k">Capture / FPS</div><div class="v" id="st-fps">-</div></div>
-      <div class="stat"><div class="k">Display Mode</div><div class="v" id="st-disp">-</div></div>
-      <div class="stat"><div class="k">VRAM Usage</div><div class="v" id="st-vram">-</div></div>
+      <div class="stat"><div class="k">세션 상태</div><div class="v" id="st-state">-</div></div>
+      <div class="stat"><div class="k">캡처 / FPS</div><div class="v" id="st-fps">-</div></div>
+      <div class="stat"><div class="k">디스플레이 모드</div><div class="v" id="st-disp">-</div></div>
+      <div class="stat"><div class="k">VRAM 사용량</div><div class="v" id="st-vram">-</div></div>
     </div>
   </div>
 
   <div class="card">
     <div class="row">
-      <label for="rcasEnabled">FSR RCAS Sharpening</label>
+      <label for="rcasEnabled">FSR RCAS 선명화</label>
       <input id="rcasEnabled" type="checkbox"/>
     </div>
     <div class="row">
-      <label for="rcasSharpness">RCAS Sharpness <span class="badge" id="rcasVal">0.55</span></label>
+      <label for="rcasSharpness">RCAS 선명도 <span class="badge" id="rcasVal">0.55</span></label>
       <input id="rcasSharpness" type="range" min="0" max="1" step="0.01"/>
     </div>
     <div class="row">
-      <label for="hdrOutput">HDR10 Output (Rec.2020 PQ)</label>
+      <label for="hdrOutput">HDR10 출력 (Rec.2020 PQ)</label>
       <input id="hdrOutput" type="checkbox"/>
     </div>
     <div class="row">
-      <label for="vramTrimEnabled">VRAM Trim (IDXGIDevice3::Trim)</label>
+      <label for="vramTrimEnabled">VRAM 정리 (IDXGIDevice3::Trim)</label>
       <input id="vramTrimEnabled" type="checkbox"/>
     </div>
     <div class="row">
-      <label for="lockCursorOnFallback">Lock Cursor on Single-Monitor Fallback</label>
+      <label for="lockCursorOnFallback">단일 모니터 폴백 시 커서 가두기</label>
       <input id="lockCursorOnFallback" type="checkbox"/>
     </div>
     <div class="row">
-      <label for="requireVirtualDisplay">Require Virtual Display (MttVDD Only — 폴백 차단)</label>
+      <label for="requireVirtualDisplay">가상 모니터 전용 강제 (MttVDD만 허용 · 폴백 차단)</label>
       <input id="requireVirtualDisplay" type="checkbox"/>
     </div>
     <div class="row">
-      <label for="coverTaskbar">Cover Taskbar (전체화면 셸 / 해제 시 작업표시줄 유지)</label>
+      <label for="coverTaskbar">작업표시줄 덮기 (전체화면 셸 / 해제 시 작업표시줄 유지)</label>
       <input id="coverTaskbar" type="checkbox"/>
     </div>
     <div class="wp-row">
@@ -110,12 +110,12 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
 
   <div class="card">
     <div class="tip">
-      <strong>가상 모니터 DPI 안내:</strong> 1920×1080 가상 화면을 1280×720 인게임 TV에 축소 렌더링할 때 텍스트 가독성을 높이려면 Windows 디스플레이 설정에서 2번 가상 모니터 배율을 <strong>125% ~ 150%</strong>로 권장합니다.
+      <strong>가상 모니터 권장 설정:</strong> GTA V TV FBO(<code>512×256</code>)의 정확한 2:1 정수 배율인 <strong>1024×512 @ 60Hz (배율 100%)</strong>로 설정하면 텍스트 가독성이 가장 좋습니다.
     </div>
     <div class="btns">
       <button class="btn-danger" onclick="sendAction('power_off')">⏻ PC 끄기 (게임 복귀)</button>
       <button class="btn-sec" onclick="sendAction('emergency_release')">비상 커서 해제 (Ctrl+Alt+F8)</button>
-      <button class="btn-sec" onclick="quitDaemon()">데몬 종료 (Quit Daemon)</button>
+      <button class="btn-sec" onclick="quitDaemon()">데몬 종료</button>
     </div>
     <div class="sub" id="action-status" style="margin-top:8px;margin-bottom:0;"></div>
   </div>
@@ -130,9 +130,10 @@ async function poll() {
     const data = await res.json();
     const t = data.telemetry || {};
     const c = data.config || {};
-    $('st-state').textContent = t.state || 'NO_SIGNAL';
+    const stateLabels = { NO_SIGNAL:'대기 (신호 없음)', BOOTING:'부팅 중', ACTIVE_PC:'내 PC 활성', SHUTTING_DOWN:'종료 중' };
+    $('st-state').textContent = stateLabels[t.state] || t.state || '대기 (신호 없음)';
     $('st-fps').textContent = `${(t.fps||0).toFixed(1)} fps / ${(t.captureMs||0).toFixed(2)} ms`;
-    $('st-disp').textContent = data.vddMounted ? 'Virtual (MttVDD)' : (t.isFallbackDisplay ? 'Fallback Monitor' : (data.vddInstalled ? 'VDD Ready' : 'Physical'));
+    $('st-disp').textContent = data.vddMounted ? '가상 모니터 (MttVDD)' : (t.isFallbackDisplay ? '폴백 모니터' : (data.vddInstalled ? '가상 모니터 준비됨' : '물리 모니터'));
     $('st-vram').textContent = `${(t.vramUsageMb||0).toFixed(0)} / ${(t.vramBudgetMb||0).toFixed(0)} MB`;
     if (document.activeElement.tagName !== 'INPUT') {
       $('rcasEnabled').checked = !!c.rcasEnabled;
@@ -155,9 +156,9 @@ async function poll() {
           const r = d.desktopRect || {};
           const w = (r.r || 0) - (r.l || 0);
           const h = (r.b || 0) - (r.t || 0);
-          const tag = d.isVirtual ? 'Virtual (MttVDD)' : (d.isFallback ? 'Primary' : 'Secondary');
+          const tag = d.isVirtual ? '가상 모니터 (MttVDD)' : (d.isFallback ? '주 모니터' : '보조 모니터');
           const dpi = Math.round((d.dpiScale || 1) * 100);
-          return `<div class="mon-item"><span>${d.monitorName || 'Display'} (${w}×${h}, ${dpi}%)</span><span class="badge">${tag}</span></div>`;
+          return `<div class="mon-item"><span>${d.monitorName || '디스플레이'} (${w}×${h}, ${dpi}%)</span><span class="badge">${tag}</span></div>`;
         }).join('');
       }
     }
@@ -197,13 +198,20 @@ async function pushWallpaper(path) {
   }
 }
 async function sendAction(action) {
+  const actionLabels = {
+    power_off: 'PC 끄기',
+    emergency_release: '비상 커서 해제',
+    browse_wallpaper: '배경화면 찾아보기',
+    refresh_displays: '디스플레이 새로고침',
+    quit_daemon: '데몬 종료'
+  };
   try {
     await fetch('/api/action', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({action}) });
     const st = $('action-status');
-    if (st) st.textContent = `Action sent: ${action}`;
+    if (st) st.textContent = `요청 전송: ${actionLabels[action] || action}`;
   } catch (e) {
     const st = $('action-status');
-    if (st) st.textContent = `Action failed: ${e}`;
+    if (st) st.textContent = `요청 실패: ${e}`;
   }
 }
 async function quitDaemon() {

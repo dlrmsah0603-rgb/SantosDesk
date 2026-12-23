@@ -50,6 +50,9 @@
   - [x] `ERR_GFX_STATE` 및 ScriptHookV 네이티브 크래시 해결 (단일 타겟 Blit, `ResourceBarrier` 상태 추적·스플릿 배리어 제외, `NoSignal` 시 만료 RT 정리, `HIDE_HUD_AND_RADAR_THIS_FRAME`/`DISABLE_ALL_CONTROL_ACTIONS` 해시 수정)
   - [x] `F9` 인스펙터 `[TV:N]` 프로브 점수·단일 타겟 확정 및 포커스 복귀 확인
   - [x] 구동 중 화면 바깥 하얀 점 원인 규명 (GTA V Enhanced 레이 트레이싱 RTGI/RT 반사의 emissive fireflies — 레이 트레이싱 비활성화 시 미발생 확인)
+  - [x] 인게임 안내 문구·ImGui(`malgun.ttf`)·웹 대시보드·트레이 한국어 통일 및 용어 `"내 PC"`로 일원화
+  - [x] 직관적 TV/대기화면/내 PC/자유 이동 상태 머신 완성 (TV 중 `H` 대기화면 → 대기화면 `F8` 켜기/`H` TV 복귀/`E` 검은 화면 끄기 → 활성 `F8` 대기화면 복귀/`Alt+F8` 화면 켠 채 자유 이동/`Ctrl+Alt+F8` 비상 강종 → 자유 이동 TV 앞 `E` 조작 복귀/`F8` 자유 이동 유지 종료 + 완전 종료 시 TV FBO 검은 화면 클리어)
+  - [x] `README.md` 사용 시 참고·제한사항(마이클 거실 프로젝터 미지원, `Win+Shift+←/→` 등) 및 최종 단축키 문서화
 - [ ] **선택 개선 (Phase 3.5)**
   - [ ] 레이 트레이싱(RTGI) 활성화 상태에서도 fireflies를 줄이기 위한 `tv_blit_rcas_ps.hlsl` 최대 휘도 소프트 클램프 옵션 추가
   - [ ] `NO_SIGNAL`(평소 상태)에서 가상 모니터 창 오배치를 막는 메인 모니터 자동 복귀 가드 추가

@@ -38,6 +38,8 @@ public:
 
     // Renders current TV state (NoSignal/Booting/ActivePc/ShuttingDown) into adapter's TV FBO.
     void Render(ID3D12GraphicsCommandList* cmdList);
+    // Clears adapter's active TV FBO to solid black (TV powered off).
+    void RenderBlackout(ID3D12GraphicsCommandList* cmdList);
 
     // User/UI actions
     void RequestPowerOn();
@@ -45,11 +47,13 @@ public:
     void TogglePower();
     void SetInputCapturePaused(bool paused);
     bool TryConnectDaemon();
+    bool ConsumeForceExitToFreeRoam() { return pendingForceExitToFreeRoam_.exchange(false); }
 
     SessionState     GetState() const noexcept { return state_.load(); }
     InputChannel     GetChannel() const noexcept { return channel_; }
     bool             IsDaemonConnected() const noexcept { return ipc_.IsConnected(); }
     bool             IsInputCaptured() const noexcept { return inputGuard_.IsCapturingInput(); }
+    bool             IsInputCapturePaused() const noexcept { return inputPausedByUser_; }
     RuntimeConfig    GetConfig() const;
     void             SetConfig(const RuntimeConfig& cfg);
     SessionTelemetry GetTelemetry() const;
@@ -85,8 +89,10 @@ private:
     std::atomic<bool> bootWorkerOk_{false};
     std::atomic<bool> shutdownWorkerDone_{false};
     std::atomic<bool> f8DownPrev_{false};
+    std::atomic<bool> altF8DownPrev_{false};
     std::atomic<bool> pendingPowerOff_{false};
     std::atomic<bool> pendingEmergencyRelease_{false};
+    std::atomic<bool> pendingForceExitToFreeRoam_{false};
     bool              inputPausedByUser_ = false;
     std::thread       transitionThread_;
 

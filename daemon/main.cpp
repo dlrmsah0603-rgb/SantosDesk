@@ -96,7 +96,7 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 AppendMenuW(menu, MF_STRING, kTrayCmdOpenFolder, L"바탕화면 폴더 열기");
                 AppendMenuW(menu, MF_STRING, kTrayCmdHideShell, L"가상 바탕화면 숨기기 / 커서 해제");
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"데몬 종료 (Exit)");
+                AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"데몬 종료");
 
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
@@ -443,8 +443,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                         tel = env.payload.get<santos::SessionTelemetry>();
                         const auto prevState = lastClientState.exchange(tel.state);
                         webServer.UpdateTelemetry(tel);
+                        const bool forceActivate = env.payload.value("activateShell", false);
                         if (tel.state == santos::SessionState::ActivePc &&
-                            prevState != santos::SessionState::ActivePc &&
+                            (prevState != santos::SessionState::ActivePc || forceActivate) &&
                             gMainThreadId != 0) {
                             PostThreadMessageW(gMainThreadId, kMsgActivateShell, 0, 0);
                         }
