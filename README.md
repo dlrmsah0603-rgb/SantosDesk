@@ -6,9 +6,9 @@ Windows 11 x64 환경에서 **《GTA V 인핸스드(Enhanced, DirectX 12)》**�
 
 > **links**
 > 
-> [Nexus Mods](https://www.nexusmods.com/gta5enhanced/mods/2235)
-> 
 > [GTA5-Mods](https://www.gta5-mods.com/ko/scripts/santosdesk)
+> 
+> [Nexus Mods](https://www.nexusmods.com/gta5enhanced/mods/2235)
 
 ## 아키텍처
 
