@@ -109,12 +109,17 @@ private:
     // Script-thread-only state
     bool     hKeyPrev_           = false;
     bool     tvMutedByUs_        = false;
+    bool     tvVolumeNeedsRestore_ = false;
     float    savedTvVolume_      = 0.0f;
     bool     tvPausedByUs_       = false;
     int      savedTvChannel_     = -1;
     bool     tvPowerOffSent_     = false;
     int      standbyIgnoreETicks_= 0;
+    int      standbySettleTicks_ = 0;
+    bool     pendingReturnToTv_  = false;
     int      reopenGtaTvTicks_   = 0;
+    int      blankTvTicks_       = 0;
+    int      suppressPauseTicks_ = 0;
     int      lockedCamHandle_    = 0;
     bool     hasSavedTvCam_      = false;
     float    savedTvCamPos_[3]   = {0.0f, 0.0f, 0.0f};
@@ -126,6 +131,7 @@ private:
     int      hiddenPedHandle_    = 0;
     int      lastHelpMode_       = 0;
     uint64_t lastHelpTickMs_     = 0;
+    uint64_t activePcHelpUntilMs_= 0;
     bool     budgetReducedByUs_  = false;
     bool     prewarmActive_      = false;
     uint64_t prewarmStartTickMs_ = 0;

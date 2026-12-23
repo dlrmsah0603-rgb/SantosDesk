@@ -395,12 +395,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
                     santos::DisplayTargetInfo target{};
                     std::string enumErr;
+                    const std::string preferredMon = webServer.GetConfig().preferredMonitorName;
                     const bool ok = santos::daemon::MonitorEnumerator::ResolveTargetDisplay(
-                        vddMounted || requireVirtual,
+                        true,
                         allowFallback && !requireVirtual,
                         requireVirtual,
                         target,
-                        enumErr);
+                        enumErr,
+                        preferredMon);
 
                     if (!ok && vddMounted) {
                         std::string dummyErr;

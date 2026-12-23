@@ -67,6 +67,7 @@ struct RuntimeConfig {
     bool        requireVirtualDisplay      = false;
     bool        coverTaskbar               = true;
     std::string wallpaperPath;
+    std::string preferredMonitorName;      // Empty = auto (prefer virtual monitor)
 };
 
 struct DisplayTargetInfo {

@@ -74,7 +74,8 @@ inline void to_json(nlohmann::json& j, const RuntimeConfig& c) {
         {"lockCursorOnFallback", c.lockCursorOnFallback},
         {"requireVirtualDisplay", c.requireVirtualDisplay},
         {"coverTaskbar", c.coverTaskbar},
-        {"wallpaperPath", c.wallpaperPath}
+        {"wallpaperPath", c.wallpaperPath},
+        {"preferredMonitorName", c.preferredMonitorName}
     };
 }
 
@@ -93,6 +94,7 @@ inline void from_json(const nlohmann::json& j, RuntimeConfig& c) {
     if (j.contains("requireVirtualDisplay"))      c.requireVirtualDisplay = j.at("requireVirtualDisplay").get<bool>();
     if (j.contains("coverTaskbar"))               c.coverTaskbar = j.at("coverTaskbar").get<bool>();
     if (j.contains("wallpaperPath"))              c.wallpaperPath = j.at("wallpaperPath").get<std::string>();
+    if (j.contains("preferredMonitorName"))       c.preferredMonitorName = j.at("preferredMonitorName").get<std::string>();
 
     if (c.rcasSharpness < 0.0f) c.rcasSharpness = 0.0f;
     if (c.rcasSharpness > 1.0f) c.rcasSharpness = 1.0f;

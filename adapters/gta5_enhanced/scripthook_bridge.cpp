@@ -366,8 +366,11 @@ void ScriptHookBridge::ReleaseLockedCamera() {
 
 void ScriptHookBridge::RestoreTvVolumeIfMuted() {
     if (tvMutedByUs_ && fnNativeInit_ && fnNativePush64_ && fnNativeCall_) {
-        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, savedTvVolume_);
+        const float vol = (savedTvVolume_ > -30.0f) ? savedTvVolume_ : 0.0f;
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, vol);
         tvMutedByUs_ = false;
+        tvVolumeNeedsRestore_ = true;
+        SANTOS_LOG_INFO("[SHV] Restored GTA TV volume (%.1f dB)", vol);
     }
 }
 
@@ -461,6 +464,8 @@ void ScriptHookBridge::TickScript() {
 
     if (curState == SessionState::Booting) {
         skipStandbyOnNextNoSignal_.store(false);
+        pendingReturnToTv_ = false;
+        standbySettleTicks_ = 0;
         reopenGtaTvTicks_ = 0;
         reopeningGtaTv_.store(false);
     }
@@ -469,8 +474,24 @@ void ScriptHookBridge::TickScript() {
     if (curState == SessionState::NoSignal) {
         if (skipStandbyOnNextNoSignal_.exchange(false)) {
             hdmiPcSelected_.store(false);
+            pendingReturnToTv_ = false;
+            standbySettleTicks_ = 0;
+            blankTvTicks_ = 15;
+        }
+        if (suppressPauseTicks_ > 0) {
+            --suppressPauseTicks_;
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kDisableControlAction, 0, 200, true);
         }
         if (hdmiPcSelected_.load()) {
+            if (standbySettleTicks_ > 0) {
+                --standbySettleTicks_;
+            }
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kDisableControlAction, 0, 200, true);
+            const bool escPressed = InvokeNative<bool>(
+                fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                natives::kIsDisabledControlJustPressed, 0, 200);
             bool ePressed = false;
             if (standbyIgnoreETicks_ > 0) {
                 --standbyIgnoreETicks_;
@@ -481,20 +502,31 @@ void ScriptHookBridge::TickScript() {
                     fnNativeInit_, fnNativePush64_, fnNativeCall_,
                     natives::kIsDisabledControlJustPressed, 0, 51);
             }
-            if (ePressed || inspectorToggle) {
+            if (hEdge) {
+                pendingReturnToTv_ = true;
+            }
+            if (ePressed || escPressed || inspectorToggle) {
+                if (escPressed) {
+                    suppressPauseTicks_ = 6;
+                }
                 hdmiPcSelected_.store(false);
                 tvPowerOffSent_ = false;
                 standbyIgnoreETicks_ = 0;
+                standbySettleTicks_ = 0;
+                pendingReturnToTv_ = false;
                 hasSavedTvCam_ = false;
                 tvPausedByUs_ = false;
                 savedTvChannel_ = -1;
                 reopenGtaTvTicks_ = 0;
                 reopeningGtaTv_.store(false);
+                blankTvTicks_ = 15;
                 ReleaseLockedCamera();
                 InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvChannel, -1);
                 RestoreTvVolumeIfMuted();
-                SANTOS_LOG_INFO("[SHV] Exited HDMI 2 / PC standby via E -> TV off (black) + free-roam");
-            } else if (hEdge) {
+                SANTOS_LOG_INFO("[SHV] Exited HDMI 2 / PC standby via %s -> TV off (black) + free-roam",
+                                escPressed ? "ESC" : "E");
+            } else if (pendingReturnToTv_ && standbySettleTicks_ == 0) {
+                pendingReturnToTv_ = false;
                 hdmiPcSelected_.store(false);
                 tvPowerOffSent_ = false;
                 standbyIgnoreETicks_ = 0;
@@ -504,13 +536,15 @@ void ScriptHookBridge::TickScript() {
                 ReleaseLockedCamera();
                 InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvChannel, -1);
                 RestoreTvVolumeIfMuted();
-                reopenGtaTvTicks_ = 12;
+                reopenGtaTvTicks_ = 70;
                 reopeningGtaTv_.store(true);
                 SANTOS_LOG_INFO("[SHV] Pressed H in standby -> returning to live GTA TV");
             }
         } else if (reopenGtaTvTicks_ == 0 && (inspectorToggle || (hEdge && (isSeated || bypass)))) {
             hdmiPcSelected_.store(true);
             standbyIgnoreETicks_ = 6;
+            standbySettleTicks_ = 28;
+            pendingReturnToTv_ = false;
             SANTOS_LOG_INFO("[SHV] Switched TV to HDMI 2 / PC standby mode");
         }
     }
@@ -530,12 +564,18 @@ void ScriptHookBridge::TickScript() {
         }
 
         if (!tvMutedByUs_) {
-            savedTvVolume_ = InvokeNative<float>(
+            const float curVol = InvokeNative<float>(
                 fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetTvVolume);
+            if (curVol > -30.0f) {
+                savedTvVolume_ = curVol;
+            } else if (!tvVolumeNeedsRestore_) {
+                savedTvVolume_ = 0.0f;
+            }
             InvokeNative<void>(
                 fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, kMutedTvVolumeDb);
             tvMutedByUs_ = true;
-            SANTOS_LOG_INFO("[SHV] Muted GTA TV audio for virtual desktop / standby");
+            tvVolumeNeedsRestore_ = true;
+            SANTOS_LOG_INFO("[SHV] Muted GTA TV audio (saved=%.1f dB)", savedTvVolume_);
         }
         if (tvChannel != -1) {
             if (!tvPausedByUs_) {
@@ -572,7 +612,7 @@ void ScriptHookBridge::TickScript() {
                 InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                    natives::kDisableControlAction, 0, 51, true);
                 if (!freeRoamNearTvPromptShown_) {
-                    ShowHelpText("내 PC를 조작하려면 [E]를 누르세요.");
+                    ShowHelpText("~g~[E]~s~ 내 PC 조작");
                     freeRoamNearTvPromptShown_ = true;
                 }
                 const bool ePressed = InvokeNative<bool>(
@@ -589,7 +629,8 @@ void ScriptHookBridge::TickScript() {
         } else {
             freeRoamNearTvPromptShown_ = false;
             AcquireLockedCamera();
-            if (curState != SessionState::NoSignal) {
+            const bool showActivePcHelp = (curState == SessionState::ActivePc) && (GetTickCount64() < activePcHelpUntilMs_);
+            if (curState != SessionState::NoSignal && !showActivePcHelp) {
                 InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kHideHelpTextThisFrame);
             }
             if (curState == SessionState::ActivePc) {
@@ -606,7 +647,7 @@ void ScriptHookBridge::TickScript() {
                                    natives::kSetEntityVisible, ped, false, false);
                 InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                    natives::kDisplayRadar, false);
-                if (curState != SessionState::NoSignal) {
+                if (curState != SessionState::NoSignal && !showActivePcHelp) {
                     InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                        natives::kHideHudAndRadarThisFrame);
                 }
@@ -627,6 +668,12 @@ void ScriptHookBridge::TickScript() {
             RestoreTvVolumeIfMuted();
             SANTOS_LOG_INFO("[SHV] Kept GTA TV off (-1) and restored audio volume");
         }
+        if (tvVolumeNeedsRestore_ && tvChannel != -1) {
+            const float vol = (savedTvVolume_ > -30.0f) ? savedTvVolume_ : 0.0f;
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, vol);
+            tvVolumeNeedsRestore_ = false;
+            SANTOS_LOG_INFO("[SHV] Re-applied GTA TV volume (%.1f dB) after TV turned back on", vol);
+        }
         if (reopenGtaTvTicks_ > 0) {
             if (tvChannel != -1) {
                 reopenGtaTvTicks_ = 0;
@@ -634,7 +681,8 @@ void ScriptHookBridge::TickScript() {
                 SANTOS_LOG_INFO("[SHV] Live GTA TV resumed (ch=%d)", tvChannel);
             } else {
                 --reopenGtaTvTicks_;
-                if (reopenGtaTvTicks_ == 9 || reopenGtaTvTicks_ == 3) {
+                if (reopenGtaTvTicks_ == 60 || reopenGtaTvTicks_ == 48 || reopenGtaTvTicks_ == 36 ||
+                    reopenGtaTvTicks_ == 24 || reopenGtaTvTicks_ == 12 || reopenGtaTvTicks_ == 4) {
                     InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                        natives::kSetControlValueNextFrame, 0, 51, 1.0f);
                     SANTOS_LOG_INFO("[SHV] Pulsed E to turn live GTA TV back on (ticksLeft=%d)", reopenGtaTvTicks_);
@@ -648,9 +696,11 @@ void ScriptHookBridge::TickScript() {
 
     const bool onPcChannel = bypass || hdmiPcSelected_.load();
 
-    // 6. Quiet single-shot help prompt in NO_SIGNAL (only on state transition, never spamming beep)
+    // 6. Quiet single-shot help prompt on state transitions (never spamming beep)
     int helpMode = 0;
-    if (curState == SessionState::NoSignal) {
+    if (curState == SessionState::ActivePc && !freeRoam) {
+        helpMode = 3;
+    } else if (curState == SessionState::NoSignal) {
         if (hdmiPcSelected_.load()) {
             helpMode = 2;
         } else if (isSeated) {
@@ -659,9 +709,12 @@ void ScriptHookBridge::TickScript() {
     }
     if (helpMode != 0 && helpMode != lastHelpMode_) {
         if (helpMode == 1) {
-            ShowHelpText("내 PC 대기화면 전환: [H]");
-        } else {
-            ShowHelpText("HDMI 2 / 내 PC 대기화면 — 내 PC 켜기: [F8]  |  TV로 돌아가기: [H]  |  끄기: [E]");
+            ShowHelpText("~g~[H]~s~ 내 PC 대기화면");
+        } else if (helpMode == 2) {
+            ShowHelpText("HDMI 2 / 내 PC 대기화면~n~~g~[F8]~s~ 켜기  ~b~[H]~s~ TV  ~r~[E]~s~ 끄기");
+        } else if (helpMode == 3) {
+            activePcHelpUntilMs_ = GetTickCount64() + 4800;
+            ShowHelpText("~r~[F8]~s~ 끄기  ~y~[Alt+F8]~s~ 자유 이동~n~~r~[Ctrl+Alt+F8]~s~ 강제 종료");
         }
         lastHelpTickMs_ = GetTickCount64();
     }
@@ -672,11 +725,20 @@ void ScriptHookBridge::TickScript() {
     uint64_t tvDrawTick = 0;
     const bool probeNow = probeTvScreenRequested_.exchange(false);
     if (tvReg && tvRenderId > 1 && (hdmiPcSelected_.load() || skipOriginalTvPass_.load() || probeNow)) {
+        blankTvTicks_ = 0;
         tvDrawTick = GetTickCount64();
         InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTextRenderId, tvRenderId);
         InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kDrawRect,
                            0.5f, 0.5f, 1.0f, 1.0f, 2, 4, 8, 255);
         InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTextRenderId, 1);
+    } else if (blankTvTicks_ > 0 && reopenGtaTvTicks_ == 0) {
+        --blankTvTicks_;
+        if (tvReg && tvRenderId > 1) {
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTextRenderId, tvRenderId);
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kDrawRect,
+                               0.5f, 0.5f, 1.0f, 1.0f, 0, 0, 0, 255);
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTextRenderId, 1);
+        }
     }
 
     // 8. World streaming throttle & pre-warm

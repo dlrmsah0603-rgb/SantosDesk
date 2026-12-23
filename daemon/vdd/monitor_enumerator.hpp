@@ -12,6 +12,7 @@ public:
     static std::vector<DisplayTargetInfo> EnumerateOutputs();
 
     // Priority:
+    //   0. Explicitly selected monitor (if preferredMonitorName is non-empty and connected)
     //   1. Virtual monitor (if preferVirtual || requireVirtual)
     //   2. Non-primary physical monitor (secondary display, unless requireVirtual)
     //   3. Primary monitor (only if allowFallback == true && !requireVirtual)
@@ -19,7 +20,8 @@ public:
                                      bool allowFallback,
                                      bool requireVirtual,
                                      DisplayTargetInfo& outTarget,
-                                     std::string& outError);
+                                     std::string& outError,
+                                     const std::string& preferredMonitorName = {});
 };
 
 } // namespace santos::daemon

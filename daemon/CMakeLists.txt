@@ -34,3 +34,10 @@ target_link_libraries(SantosDesk.Daemon PRIVATE
     advapi32
     shlwapi
 )
+
+add_custom_command(TARGET SantosDesk.Daemon POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/SantosDesk_UI.url"
+        "$<TARGET_FILE_DIR:SantosDesk.Daemon>/SantosDesk 제어판.url"
+    COMMENT "Creating SantosDesk Web UI shortcut alongside SantosDesk.Daemon.exe"
+)

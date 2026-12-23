@@ -228,20 +228,35 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
                              (inspectorVisible && (hasManualLock || probeAll512));
 
         // When turning TV/PC completely off (not switching back to live GTA TV), clear TV FBO to solid black
-        // for a few frames so no frozen last frame remains on the in-world TV mesh.
+        // for several frames using both live candidates and the last rendered TV target(s) so no frozen frame remains.
         static bool gPrevWantsTv = false;
         static int  gBlankTvFramesRemaining = 0;
+        static std::vector<TvRenderTargetDesc> gLastTvTargets;
         if (gPrevWantsTv && !wantsTv && !shv.IsReopeningGtaTv()) {
-            gBlankTvFramesRemaining = 8;
+            gBlankTvFramesRemaining = 12;
         } else if (wantsTv) {
             gBlankTvFramesRemaining = 0;
         }
         gPrevWantsTv = wantsTv;
         const bool blankTvNow = !wantsTv && (gBlankTvFramesRemaining > 0);
 
-        const auto tvTargets = (wantsTv || blankTvNow)
+        auto tvTargets = (wantsTv || blankTvNow)
             ? Dx12RtTracker::Instance().ResolveMatchingTvTargets(probeAll512)
             : std::vector<TvRenderTargetDesc>{};
+        if (blankTvNow && !gLastTvTargets.empty()) {
+            for (const auto& prev : gLastTvTargets) {
+                bool dup = false;
+                for (const auto& cur : tvTargets) {
+                    if (cur.resource == prev.resource) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup && prev.resource) {
+                    tvTargets.push_back(prev);
+                }
+            }
+        }
         const bool drawTv = wantsTv && !tvTargets.empty();
         const bool clearTvBlack = blankTvNow && !tvTargets.empty();
         const bool drawInspector = inspectorVisible;
@@ -251,6 +266,7 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
             if (SUCCEEDED(gBlitAllocator->Reset()) &&
                 SUCCEEDED(gBlitCmdList->Reset(gBlitAllocator.Get(), nullptr))) {
                 if (drawTv) {
+                    gLastTvTargets = tvTargets;
                     static uint64_t gLastLogTickMs = 0;
                     static size_t   gLastLogCount  = 0;
                     const uint64_t nowMs = GetTickCount64();
@@ -277,6 +293,9 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
                     }
                     gAdapter.ClearInterceptedTvTarget();
                     --gBlankTvFramesRemaining;
+                    if (gBlankTvFramesRemaining == 0) {
+                        gLastTvTargets.clear();
+                    }
                 }
                 if (drawInspector) {
                     gInspector.RenderIfVisible(
@@ -292,6 +311,9 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
             }
         } else if (blankTvNow) {
             --gBlankTvFramesRemaining;
+            if (gBlankTvFramesRemaining == 0) {
+                gLastTvTargets.clear();
+            }
         }
 
         const RpSnapshot rp = shv.GetSnapshot();

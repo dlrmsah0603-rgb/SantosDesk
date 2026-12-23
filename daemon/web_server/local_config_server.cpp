@@ -32,7 +32,8 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
   label { font-size:0.92rem; }
   input[type=range] { width:180px; accent-color:var(--accent); }
   input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
-  input[type=text] { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.86rem; }
+  input[type=text], select { width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:0.86rem; }
+  select { max-width:340px; cursor:pointer; }
   .wp-row { display:grid; gap:8px; padding:10px 0 2px; border-top:1px solid #1e293b; margin-top:4px; }
   .wp-actions { display:flex; gap:8px; flex-wrap:wrap; }
   .btn-sm { padding:7px 12px; font-size:0.84rem; border-radius:8px; }
@@ -89,6 +90,12 @@ constexpr char kDashboardHtml[] = R"HTML(<!doctype html>
       <label for="coverTaskbar">작업표시줄 덮기 (전체화면 셸 / 해제 시 작업표시줄 유지)</label>
       <input id="coverTaskbar" type="checkbox"/>
     </div>
+    <div class="row">
+      <label for="preferredMonitorName">연결할 모니터</label>
+      <select id="preferredMonitorName">
+        <option value="">자동 (가상 모니터 우선)</option>
+      </select>
+    </div>
     <div class="wp-row">
       <label for="wallpaperPath">독립 바탕화면 배경이미지 경로</label>
       <input id="wallpaperPath" type="text" placeholder="비어 있으면 기본 다크 슬레이트 그라데이션 사용"/>
@@ -135,7 +142,9 @@ async function poll() {
     $('st-fps').textContent = `${(t.fps||0).toFixed(1)} fps / ${(t.captureMs||0).toFixed(2)} ms`;
     $('st-disp').textContent = data.vddMounted ? '가상 모니터 (MttVDD)' : (t.isFallbackDisplay ? '폴백 모니터' : (data.vddInstalled ? '가상 모니터 준비됨' : '물리 모니터'));
     $('st-vram').textContent = `${(t.vramUsageMb||0).toFixed(0)} / ${(t.vramBudgetMb||0).toFixed(0)} MB`;
-    if (document.activeElement.tagName !== 'INPUT') {
+    const displays = Array.isArray(data.displays) ? data.displays : [];
+    const selMon = c.preferredMonitorName || '';
+    if (document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'SELECT') {
       $('rcasEnabled').checked = !!c.rcasEnabled;
       $('rcasSharpness').value = c.rcasSharpness ?? 0.55;
       $('rcasVal').textContent = Number(c.rcasSharpness ?? 0.55).toFixed(2);
@@ -145,9 +154,29 @@ async function poll() {
       $('requireVirtualDisplay').checked = !!c.requireVirtualDisplay;
       $('coverTaskbar').checked = c.coverTaskbar !== false;
       $('wallpaperPath').value = c.wallpaperPath || '';
+      const selEl = $('preferredMonitorName');
+      if (selEl) {
+        const opts = ['<option value="">자동 (가상 모니터 우선)</option>'];
+        let hasSel = (selMon === '');
+        for (const d of displays) {
+          const name = d.monitorName || '';
+          const r = d.desktopRect || {};
+          const w = (r.r || 0) - (r.l || 0);
+          const h = (r.b || 0) - (r.t || 0);
+          const tag = d.isVirtual ? '가상 모니터 (MttVDD)' : (d.isFallback ? '주 모니터' : '보조 모니터');
+          const dpi = Math.round((d.dpiScale || 1) * 100);
+          if (name === selMon) hasSel = true;
+          opts.push(`<option value="${name.replace(/"/g,'&quot;')}">${name} (${w}×${h}, ${dpi}%) — ${tag}</option>`);
+        }
+        if (!hasSel) {
+          opts.push(`<option value="${selMon.replace(/"/g,'&quot;')}">${selMon} (연결 안 됨)</option>`);
+        }
+        const html = opts.join('');
+        if (selEl.innerHTML !== html) selEl.innerHTML = html;
+        selEl.value = selMon;
+      }
     }
     const monEl = $('st-monitors');
-    const displays = Array.isArray(data.displays) ? data.displays : [];
     if (monEl) {
       if (displays.length === 0) {
         monEl.innerHTML = '<div class="sub" style="margin:0;">감지된 디스플레이 없음</div>';
@@ -158,7 +187,8 @@ async function poll() {
           const h = (r.b || 0) - (r.t || 0);
           const tag = d.isVirtual ? '가상 모니터 (MttVDD)' : (d.isFallback ? '주 모니터' : '보조 모니터');
           const dpi = Math.round((d.dpiScale || 1) * 100);
-          return `<div class="mon-item"><span>${d.monitorName || '디스플레이'} (${w}×${h}, ${dpi}%)</span><span class="badge">${tag}</span></div>`;
+          const chosen = selMon && d.monitorName === selMon ? ' <span class="badge" style="background:#1d4ed8;color:#fff;">선택됨</span>' : '';
+          return `<div class="mon-item"><span>${d.monitorName || '디스플레이'} (${w}×${h}, ${dpi}%)</span><span>${chosen}<span class="badge">${tag}</span></span></div>`;
         }).join('');
       }
     }
@@ -173,7 +203,8 @@ async function pushConfig() {
     vramTrimEnabled: $('vramTrimEnabled').checked,
     lockCursorOnFallback: $('lockCursorOnFallback').checked,
     requireVirtualDisplay: $('requireVirtualDisplay').checked,
-    coverTaskbar: $('coverTaskbar').checked
+    coverTaskbar: $('coverTaskbar').checked,
+    preferredMonitorName: $('preferredMonitorName').value
   };
   $('rcasVal').textContent = body.rcasSharpness.toFixed(2);
   try {
@@ -219,7 +250,7 @@ async function quitDaemon() {
   const st = $('action-status');
   if (st) st.textContent = '데몬 종료 요청을 보냈습니다.';
 }
-['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback','requireVirtualDisplay','coverTaskbar'].forEach(id => {
+['rcasEnabled','rcasSharpness','hdrOutput','vramTrimEnabled','lockCursorOnFallback','requireVirtualDisplay','coverTaskbar','preferredMonitorName'].forEach(id => {
   $(id).addEventListener('input', pushConfig);
   $(id).addEventListener('change', pushConfig);
 });

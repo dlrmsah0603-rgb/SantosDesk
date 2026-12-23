@@ -128,11 +128,30 @@ bool MonitorEnumerator::ResolveTargetDisplay(bool preferVirtual,
                                              bool allowFallback,
                                              bool requireVirtual,
                                              DisplayTargetInfo& outTarget,
-                                             std::string& outError) {
+                                             std::string& outError,
+                                             const std::string& preferredMonitorName) {
     const auto outputs = EnumerateOutputs();
     if (outputs.empty()) {
         outError = "No desktop-attached DXGI outputs found.";
         return false;
+    }
+
+    // 0) Explicitly chosen monitor from Daemon UI
+    if (!preferredMonitorName.empty()) {
+        for (const auto& o : outputs) {
+            if (o.monitorName == preferredMonitorName) {
+                if (requireVirtual && !o.isVirtual) {
+                    outError = "Selected monitor (" + preferredMonitorName + ") is not a virtual display while requireVirtualDisplay is enabled.";
+                    return false;
+                }
+                outTarget = o;
+                SANTOS_LOG_INFO("[Monitor] Selected user-preferred monitor: %s (virtual=%d)",
+                                o.monitorName.c_str(), o.isVirtual ? 1 : 0);
+                return true;
+            }
+        }
+        SANTOS_LOG_WARN("[Monitor] Preferred monitor '%s' not found; falling back to auto selection.",
+                        preferredMonitorName.c_str());
     }
 
     // 1) Virtual monitor

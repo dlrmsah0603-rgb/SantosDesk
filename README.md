@@ -44,7 +44,7 @@ cmake --build build --config Debug --parallel
 
 빌드 산출물 (`Debug` 기준):
 
-- `build/daemon/Debug/SantosDesk.Daemon.exe`
+- `build/daemon/Debug/SantosDesk.Daemon.exe` (+ `SantosDesk 제어판.url` 웹 UI 바로가기 자동 생성)
 - `build/core/Debug/SantosDesk.Core.lib`
 - `build/testhost/Debug/SantosDesk.TestHost.exe`
 - `build/adapters/gta5_enhanced/Debug/SantosDesk.Adapter.GTA5E.asi`
@@ -73,8 +73,8 @@ cmake --build build --config Debug --parallel
 - **하이브리드 구조:** 동적 `ScriptHookV.dll` 런타임 브리지(카메라 고정, 캐릭터·미니맵 동시 숨김/복구, `DISABLE_ALL_CONTROL_ACTIONS`, 스트리밍 스로틀/프리웜, 온라인 감지) + DX12 단일 타겟 RT 트래커(`ResourceBarrier` 상태 검증 및 `ERR_GFX_STATE` 방지) + 기본 숨김 **`F9` ImGui RT 인스펙터**(`[TV:N]` 프로브 태그).
 - **인게임 조작:**
   - **GTA TV 시청 중:** **`H`**만 동작 — GTA TV를 끄고 `HDMI 2 / 내 PC` 대기화면으로 전환
-  - **대기화면:** **`F8`** 내 PC 켜기 / **`H`** 다시 GTA TV 켜기 / **`E`** TV 끄기(검은 화면 + 자유 이동)
-  - **내 PC 활성:** **`F8`** 정상 종료(대기화면 복귀) / **`Alt + F8`** 화면 켠 채 자유 이동 / **`Ctrl + Alt + F8`** 비상 강제 종료(검은 화면 + 자유 이동)
+  - **대기화면:** **`F8`** 내 PC 켜기 / **`H`** 다시 GTA TV 켜기 / **`E` (또는 `ESC`)** TV 끄기(검은 화면 + 자유 이동, 중단 메뉴 억제)
+  - **내 PC 활성:** **`F8`** 정상 종료(대기화면 복귀) / **`Alt + F8`** 화면 켠 채 자유 이동 / **`Ctrl + Alt + F8`** 비상 강제 종료(검은 화면 + 자유 이동) — 진입 시 상단에 단축키 4.5초 안내
   - **화면 켠 채 자유 이동 중:** TV 앞 4m 이내 **`E`** 고정 시야·내 PC 조작 복귀 / **`F8`** 자유 이동 유지한 채 종료(검은 화면) / **`Ctrl + Alt + F8`** 비상 강제 종료
   - **`F9`**: 개발/검증용 RT 인스펙터 토글 (`Lock`/`Save`, `Probe tvscreen`, `Bypass RP Check`)
 - **권장 가상 모니터 설정:** GTA V TV FBO(`512×256 BGRA8`)의 정확한 2:1 정수 배율인 **`1024×512 @ 60Hz (배율 100%)`**을 권장합니다. (레이 트레이싱 RTGI 활성화 시 순백 UI가 발광 광원으로 샘플링되어 벽면에 하얀 점(fireflies)이 보일 수 있습니다.)
@@ -102,8 +102,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy_gta5e.ps1 -Co
 - **HDR10 Output (Rec.2020 PQ)** 토글
 - **VRAM Trim (`IDXGIDevice3::Trim`)** 토글
 - **단일 모니터 폴백 시 커서 가두기** 토글
-- **Require Virtual Display (MttVDD Only)** 토글 (활성 시 물리 모니터 폴백 차단)
-- **Cover Taskbar** 토글 (전체화면 셸 vs 작업표시줄 영역 `rcWork` 유지, 실시간 적용)
+- **가상 모니터 전용 강제 (MttVDD만 허용)** 토글 (활성 시 물리 모니터 폴백 차단)
+- **작업표시줄 덮기** 토글 (전체화면 셸 vs 작업표시줄 영역 `rcWork` 유지, 실시간 적용)
+- **연결할 모니터 선택** 드롭다운 (`자동 (가상 모니터 우선)` 또는 감지된 개별 모니터 지정, `config.json` 저장)
 - **독립 바탕화면 배경화면 선택** (웹 UI 경로/찾아보기/기본값 복원 및 셸 우클릭 메뉴, 종횡비 유지 중앙 크롭)
 - **독립 바탕화면 다중 선택/삭제** (`Ctrl+클릭`, `Ctrl+A`, 드래그 사각 선택, 다중 드래그 스냅, `Delete`/우클릭 휴지통 삭제)
 - **감지된 디스플레이 목록 및 새로고침**
