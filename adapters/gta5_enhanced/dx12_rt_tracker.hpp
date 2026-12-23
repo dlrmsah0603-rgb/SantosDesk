@@ -21,6 +21,7 @@ struct TrackedRenderTarget {
     uint64_t              lastSeenFrame  = 0;
     uint32_t              bindsThisFrame = 0;
     uint32_t              bindsLastFrame = 0;
+    uint32_t              probeHitCount  = 0;
     int                   autoScore      = 0;
 };
 
@@ -62,7 +63,7 @@ public:
                                   D3D12_CPU_DESCRIPTOR_HANDLE handle);
     void OnOMSetRenderTargets(UINT numRtvs, const D3D12_CPU_DESCRIPTOR_HANDLE* rtvDescriptors);
     void OnResourceBarrier(UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers);
-    void OnEndFrame(bool tvScreenHintActive);
+    void OnEndFrame(bool tvScreenHintActive, bool keepTvCandidatesAlive);
 
     bool ResolveActiveTvTarget(TvRenderTargetDesc& outDesc) const;
     std::vector<TvRenderTargetDesc> ResolveMatchingTvTargets(bool includeAll512Candidates) const;
@@ -92,11 +93,13 @@ private:
     };
 
     static bool IsSupportedColorFormat(DXGI_FORMAT fmt) noexcept;
+    static bool IsSafeBlitState(D3D12_RESOURCE_STATES state) noexcept;
     static std::wstring GetProfilePath();
 
     mutable std::mutex mutex_;
     std::unordered_set<ID3D12Resource*>            backBuffers_;
     std::unordered_map<SIZE_T, HandleEntry>        handleMap_;
+    std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> resourceStates_;
     std::unordered_map<ID3D12Resource*, TrackedRenderTarget> trackedMap_;
 
     ID3D12Resource* lockedResource_ = nullptr;

@@ -39,15 +39,20 @@
   - `Dx12RtTracker`: `CreateRenderTargetView`, `OMSetRenderTargets`, `ResourceBarrier`, `ResizeBuffers` 추적 및 `gta5e_tv_profile.json` 자동 매칭/저장
   - `Dx12Inspector` (`F9`, 기본 숨김): 실시간 후보 RT 테이블, `Lock`/`Save`, `Bypass RP Check (Debug)`, `Probe tvscreen`
   - 배포/점검 스크립트 추가: [scripts/deploy_gta5e.ps1](../scripts/deploy_gta5e.ps1)
-- [ ] **실제 《GTA V 인핸스드》(`1.0.1158.16`, `-nobattleye`) 인게임 통합 테스트 및 후속 수정**
+- [x] **실제 《GTA V 인핸스드》(`1.0.1158.16`, `-nobattleye`) 인게임 통합 테스트 및 후속 수정**
   - [x] `C:\Program Files\Epic Games\GTAVEnhanced`에 `ScriptHookV.dll` + `dinput8.dll` + `xinput1_4.dll` 설치 및 `scripts/deploy_gta5e.ps1` 배포
-  - [x] 인게임 3D TV 가상 모니터 출력 확인 (`512x256 BGRA8`, 16슬롯 회전 RTV 힙, `Dx12RtTracker` TV 후보 보존, `Probe ALL 512x256/512`)
-  - [x] `F8` 원버튼 전환, `HIDE_HELP_TEXT_THIS_FRAME` 기본 안내문구 숨김, TV 카메라 고정 및 `SET_ENTITY_VISIBLE(ped, false, false)` 캐릭터 숨김 확인
-  - [ ] 마우스 좌측 고정 문제 해결 (미해결)
-  - [ ] TV 화면 내 글씨 가독성 개선 (글씨를 알아볼 수 없음)
-  - [ ] 일부 창/게임이 가상 모니터가 아닌 메인 모니터 위에 나타나는 문제
-  - [ ] 구동 중 화면에 하얀 점이 나타나는 문제
-  - [ ] `F9` 인스펙터로 실내 TV FBO(`tvscreen`) 확정·프로필 저장 및 `Alt+Tab` 후 종료 시 포커스 복귀 최종 확인
+  - [x] 인게임 3D TV 가상 모니터 출력 확인 (`512x256 BGRA8`, 16슬롯 회전 RTV 힙, `Dx12RtTracker` TV 후보 보존)
+  - [x] `F8` 원버튼 전환, `HIDE_HELP_TEXT_THIS_FRAME` 기본 안내문구 숨김, TV 카메라 고정 및 캐릭터·미니맵(`DISPLAY_RADAR` + `HIDE_HUD_AND_RADAR_THIS_FRAME`) 동시 숨김/복구 확인
+  - [x] 마우스 좌측 고정 문제 해결 (`ActivePc` 포그라운드 핸드오프, `GetRawInputData`/`GetRawInputBuffer`/`NtUserSetCursorPos` 훅, `DISABLE_ALL_CONTROL_ACTIONS`, 종료 시 GTA 창 중앙 커서 복귀)
+  - [x] 바탕화면 우클릭 후 포커스 없는 상태에서 `ESC` 입력 시 컴퓨터 모드가 종료되던 버그 수정
+  - [x] TV 화면 내 글씨 가독성 개선 (4×4 텐트 슈퍼샘플링 다운스케일 + `1024×512 @ 100%` 2:1 정수 배율 매칭)
+  - [x] 일부 창/게임이 메인 모니터에 나타나는 문제 해결 (`SetWinEventHook`으로 새 창 및 포커스된 기존 창을 가상 모니터로 자동 이동, 종료 시 기존 창 원래 모니터 원복)
+  - [x] `ERR_GFX_STATE` 및 ScriptHookV 네이티브 크래시 해결 (단일 타겟 Blit, `ResourceBarrier` 상태 추적·스플릿 배리어 제외, `NoSignal` 시 만료 RT 정리, `HIDE_HUD_AND_RADAR_THIS_FRAME`/`DISABLE_ALL_CONTROL_ACTIONS` 해시 수정)
+  - [x] `F9` 인스펙터 `[TV:N]` 프로브 점수·단일 타겟 확정 및 포커스 복귀 확인
+  - [x] 구동 중 화면 바깥 하얀 점 원인 규명 (GTA V Enhanced 레이 트레이싱 RTGI/RT 반사의 emissive fireflies — 레이 트레이싱 비활성화 시 미발생 확인)
+- [ ] **선택 개선 (Phase 3.5)**
+  - [ ] 레이 트레이싱(RTGI) 활성화 상태에서도 fireflies를 줄이기 위한 `tv_blit_rcas_ps.hlsl` 최대 휘도 소프트 클램프 옵션 추가
+  - [ ] `NO_SIGNAL`(평소 상태)에서 가상 모니터 창 오배치를 막는 메인 모니터 자동 복귀 가드 추가
 
 ---
 

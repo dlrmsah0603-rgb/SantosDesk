@@ -27,18 +27,43 @@ float Luma709(float3 c) {
     return dot(c, float3(0.2126f, 0.7152f, 0.0722f));
 }
 
+// 4x4 separable weighted supersampling downscale (Tent-like weights: 0.18, 0.32, 0.32, 0.18)
+// Prevents 1-pixel text strokes from dropping out under 3x~4x downscaling (e.g. 1920x1080 -> 512x256).
+float3 SampleDownscaled(float2 deskUv, float2 uvPerDstPixel) {
+    float2 ratio = uvPerDstPixel * gSourceSize;
+    if (max(ratio.x, ratio.y) <= 1.35f) {
+        return gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv), gRotation), 0).rgb;
+    }
+
+    static const float kOffsets[4] = { -0.375f, -0.125f, 0.125f, 0.375f };
+    static const float kWeights[4] = {  0.18f,   0.32f,  0.32f,  0.18f };
+
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+    [unroll]
+    for (int y = 0; y < 4; ++y) {
+        float wy = kWeights[y];
+        float oy = kOffsets[y] * uvPerDstPixel.y;
+        [unroll]
+        for (int x = 0; x < 4; ++x) {
+            float w = wy * kWeights[x];
+            float2 sampleUv = saturate(deskUv + float2(kOffsets[x] * uvPerDstPixel.x, oy));
+            accum += gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(sampleUv, gRotation), 0).rgb * w;
+        }
+    }
+    return accum;
+}
+
 // AMD FSR 1.0 RCAS-inspired 5-tap contrast-adaptive sharpening (ringing-free)
-float3 SampleWithRcas(float2 deskUv) {
-    float3 e = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv), gRotation), 0).rgb;
+float3 SampleWithRcas(float2 deskUv, float2 uvPerDstPixel) {
+    float3 e = SampleDownscaled(deskUv, uvPerDstPixel);
     if (gRcasEnabled < 0.5f || gRcasSharpness <= 0.001f) {
         return e;
     }
 
-    float2 texel = 1.0f / max(gTargetSize, float2(1.0f, 1.0f));
-    float3 b = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(0.0f, -texel.y)), gRotation), 0).rgb;
-    float3 d = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(-texel.x, 0.0f)), gRotation), 0).rgb;
-    float3 f = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2( texel.x, 0.0f)), gRotation), 0).rgb;
-    float3 h = gSourceTex.SampleLevel(gLinearClamp, DesktopToTexUv(saturate(deskUv + float2(0.0f,  texel.y)), gRotation), 0).rgb;
+    float3 b = SampleDownscaled(deskUv + float2(0.0f, -uvPerDstPixel.y), uvPerDstPixel);
+    float3 d = SampleDownscaled(deskUv + float2(-uvPerDstPixel.x, 0.0f), uvPerDstPixel);
+    float3 f = SampleDownscaled(deskUv + float2( uvPerDstPixel.x, 0.0f), uvPerDstPixel);
+    float3 h = SampleDownscaled(deskUv + float2(0.0f,  uvPerDstPixel.y), uvPerDstPixel);
 
     float bL = Luma709(b);
     float dL = Luma709(d);
@@ -96,23 +121,26 @@ struct PSIn {
 float4 main(PSIn input) : SV_Target {
     // 0. Aspect-preserving pillarbox/letterbox mapping into logical desktop UV
     float2 deskUv = input.uv;
+    float2 uvPerDstPixel = 1.0f / max(gTargetSize, float2(1.0f, 1.0f));
     float srcAspect = gSourceSize.x / max(gSourceSize.y, 1.0f);
     float dstAspect = gTargetSize.x / max(gTargetSize.y, 1.0f);
     if (abs(srcAspect - dstAspect) > 0.02f) {
         if (srcAspect < dstAspect) {
             float scaleX = dstAspect / srcAspect;
             deskUv.x = (input.uv.x - 0.5f) * scaleX + 0.5f;
+            uvPerDstPixel.x *= scaleX;
         } else {
             float scaleY = srcAspect / dstAspect;
             deskUv.y = (input.uv.y - 0.5f) * scaleY + 0.5f;
+            uvPerDstPixel.y *= scaleY;
         }
         if (any(deskUv < 0.0f) || any(deskUv > 1.0f)) {
             return float4(0.02f, 0.025f, 0.035f, 1.0f);
         }
     }
 
-    // 1. Linear downscale + optional FSR RCAS sharpening
-    float3 color = SampleWithRcas(deskUv);
+    // 1. 4x4 supersampled downscale + optional FSR RCAS sharpening
+    float3 color = SampleWithRcas(deskUv, uvPerDstPixel);
 
     // 2. OS hardware cursor overlay compositing
     if (gCursorVisible > 0.5f && gCursorRect.z > 0.0f && gCursorRect.w > 0.0f) {

@@ -57,6 +57,7 @@ void Dx12RtTracker::Shutdown() {
     std::lock_guard<std::mutex> lock(mutex_);
     backBuffers_.clear();
     handleMap_.clear();
+    resourceStates_.clear();
     trackedMap_.clear();
     lockedResource_ = nullptr;
 }
@@ -86,6 +87,13 @@ bool Dx12RtTracker::IsSupportedColorFormat(DXGI_FORMAT fmt) noexcept {
         default:
             return false;
     }
+}
+
+bool Dx12RtTracker::IsSafeBlitState(D3D12_RESOURCE_STATES state) noexcept {
+    return state == D3D12_RESOURCE_STATE_COMMON ||
+           state == D3D12_RESOURCE_STATE_RENDER_TARGET ||
+           state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ||
+           state == D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 }
 
 const char* Dx12RtTracker::FormatToShortName(DXGI_FORMAT fmt) noexcept {
@@ -133,6 +141,7 @@ void Dx12RtTracker::OnResizeBuffers() {
     backBuffers_.clear();
     trackedMap_.clear();
     handleMap_.clear();
+    resourceStates_.clear();
     lockedResource_ = nullptr;
 }
 
@@ -167,6 +176,7 @@ void Dx12RtTracker::OnCreateRenderTargetView(ID3D12Resource* resource,
         static_cast<uint32_t>(rDesc.Height),
         resolvedFormat
     };
+    resourceStates_.try_emplace(resource, D3D12_RESOURCE_STATE_COMMON);
 }
 
 void Dx12RtTracker::OnOMSetRenderTargets(UINT numRtvs, const D3D12_CPU_DESCRIPTOR_HANDLE* rtvDescriptors) {
@@ -190,8 +200,10 @@ void Dx12RtTracker::OnOMSetRenderTargets(UINT numRtvs, const D3D12_CPU_DESCRIPTO
         entry.width         = he.width;
         entry.height        = he.height;
         entry.format        = he.format;
+        entry.lastState     = D3D12_RESOURCE_STATE_RENDER_TARGET;
         entry.lastSeenFrame = currentFrame_;
         ++entry.bindsThisFrame;
+        resourceStates_[he.resource] = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
 }
 
@@ -206,6 +218,19 @@ void Dx12RtTracker::OnResourceBarrier(UINT numBarriers, const D3D12_RESOURCE_BAR
         if (b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || !b.Transition.pResource) {
             continue;
         }
+        // Ignore split-barrier BEGIN_ONLY (state transition is not completed yet)
+        // and non-zero mip/slice transitions that do not change subresource 0.
+        if ((b.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) != 0) {
+            continue;
+        }
+        if (b.Transition.Subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES && b.Transition.Subresource != 0) {
+            continue;
+        }
+
+        auto sIt = resourceStates_.find(b.Transition.pResource);
+        if (sIt != resourceStates_.end()) {
+            sIt->second = b.Transition.StateAfter;
+        }
         auto it = trackedMap_.find(b.Transition.pResource);
         if (it != trackedMap_.end()) {
             it->second.lastState = b.Transition.StateAfter;
@@ -213,15 +238,16 @@ void Dx12RtTracker::OnResourceBarrier(UINT numBarriers, const D3D12_RESOURCE_BAR
     }
 }
 
-void Dx12RtTracker::OnEndFrame(bool tvScreenHintActive) {
+void Dx12RtTracker::OnEndFrame(bool tvScreenHintActive, bool keepTvCandidatesAlive) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++currentFrame_;
 
     for (auto it = trackedMap_.begin(); it != trackedMap_.end();) {
         auto& e = it->second;
         const bool keepAlive = (e.resource == lockedResource_) ||
-                               IsLikelyTvTarget(e.width, e.height, e.format);
+                               (keepTvCandidatesAlive && IsLikelyTvTarget(e.width, e.height, e.format));
         if (!keepAlive && currentFrame_ > e.lastSeenFrame && (currentFrame_ - e.lastSeenFrame) > kPruneAgeFrames) {
+            resourceStates_.erase(e.resource);
             it = trackedMap_.erase(it);
             continue;
         }
@@ -260,7 +286,13 @@ void Dx12RtTracker::OnEndFrame(bool tvScreenHintActive) {
             score += 80;
         }
         if (tvScreenHintActive && e.bindsLastFrame >= 1) {
+            if (IsLikelyTvTarget(e.width, e.height, e.format)) {
+                ++e.probeHitCount;
+            }
             score += 120;
+        }
+        if (e.probeHitCount > 0) {
+            score += 250;
         }
 
         e.autoScore = score;
@@ -345,67 +377,71 @@ std::vector<TvRenderTargetDesc> Dx12RtTracker::ResolveMatchingTvTargets(bool inc
     };
 
     if (includeAll512Candidates) {
-        // Keep rendering to all known 512x256/512 color targets even after GTA stops
-        // binding the TV FBO when the native TV script exits (otherwise it freezes on boot).
+        // Debug probe mode: render to known 512x256/512 color targets that are in a safe DX12 state.
         for (const auto& [res, e] : trackedMap_) {
             (void)res;
-            if (IsLikelyTvTarget(e.width, e.height, e.format)) {
+            if (IsLikelyTvTarget(e.width, e.height, e.format) && IsSafeBlitState(e.lastState)) {
                 pushDesc(e);
             }
         }
         return results;
     }
 
-    // Match all known ring-buffer siblings of the manually locked target or saved profile.
-    bool     hasSpec   = false;
-    uint32_t specW     = 0;
-    uint32_t specH     = 0;
-    DXGI_FORMAT specFmt = DXGI_FORMAT_UNKNOWN;
-
+    // 1. Explicit manual lock from F9 Inspector: target ONLY the locked resource.
     if (lockedResource_) {
         auto it = trackedMap_.find(lockedResource_);
-        if (it != trackedMap_.end()) {
-            hasSpec = true;
-            specW   = it->second.width;
-            specH   = it->second.height;
-            specFmt = it->second.format;
-        }
-    } else if (savedProfile_.valid) {
-        hasSpec = true;
-        specW   = savedProfile_.width;
-        specH   = savedProfile_.height;
-        specFmt = savedProfile_.format;
-    }
-
-    if (hasSpec) {
-        for (const auto& [res, e] : trackedMap_) {
-            (void)res;
-            if (e.width == specW && e.height == specH && e.format == specFmt) {
-                pushDesc(e);
-            }
-        }
-        if (!results.empty()) {
+        if (it != trackedMap_.end() && IsSafeBlitState(it->second.lastState)) {
+            pushDesc(it->second);
             return results;
         }
     }
 
-    // Fallback: pick all ring-buffer siblings matching the highest-scoring candidate (e.g. 512x256 BGRA8).
+    // Helper: pick the SINGLE best safe RT matching (w, h, fmt) so auxiliary sibling RTs
+    // are never clobbered with mismatched ResourceBarriers (prevents ERR_GFX_STATE).
+    auto pickBestBySpec = [&](uint32_t specW, uint32_t specH, DXGI_FORMAT specFmt) -> const TrackedRenderTarget* {
+        const TrackedRenderTarget* best = nullptr;
+        for (const auto& [res, e] : trackedMap_) {
+            (void)res;
+            if (e.width != specW || e.height != specH || e.format != specFmt) {
+                continue;
+            }
+            if (!IsSafeBlitState(e.lastState)) {
+                continue;
+            }
+            if (!best ||
+                e.probeHitCount > best->probeHitCount ||
+                (e.probeHitCount == best->probeHitCount && e.autoScore > best->autoScore) ||
+                (e.probeHitCount == best->probeHitCount && e.autoScore == best->autoScore && e.lastSeenFrame > best->lastSeenFrame)) {
+                best = &e;
+            }
+        }
+        return best;
+    };
+
+    // 2. Saved profile match (single safest/highest-scoring target)
+    if (savedProfile_.valid) {
+        if (const TrackedRenderTarget* best = pickBestBySpec(savedProfile_.width, savedProfile_.height, savedProfile_.format)) {
+            pushDesc(*best);
+            return results;
+        }
+    }
+
+    // 3. Fallback: single highest-scoring safe candidate (e.g. 512x256 BGRA8)
     const TrackedRenderTarget* best = nullptr;
     int bestScore = kAutoScoreThreshold - 1;
     for (const auto& [res, e] : trackedMap_) {
         (void)res;
-        if (e.autoScore > bestScore) {
+        if (!IsSafeBlitState(e.lastState)) {
+            continue;
+        }
+        if (e.autoScore > bestScore ||
+            (best && e.autoScore == bestScore && e.probeHitCount > best->probeHitCount)) {
             bestScore = e.autoScore;
             best = &e;
         }
     }
     if (best) {
-        for (const auto& [res, e] : trackedMap_) {
-            (void)res;
-            if (e.width == best->width && e.height == best->height && e.format == best->format) {
-                pushDesc(e);
-            }
-        }
+        pushDesc(*best);
     }
     return results;
 }

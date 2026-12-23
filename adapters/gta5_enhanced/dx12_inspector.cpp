@@ -324,7 +324,11 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", c.bindsLastFrame);
                 ImGui::TableNextColumn();
-                ImGui::Text("%d", c.autoScore);
+                if (c.probeHitCount > 0) {
+                    ImGui::Text("%d [TV:%u]", c.autoScore, c.probeHitCount);
+                } else {
+                    ImGui::Text("%d", c.autoScore);
+                }
                 ImGui::TableNextColumn();
                 const bool isLocked = (c.resource == lockedRes);
                 if (ImGui::SmallButton(isLocked ? "Unlock" : "Lock")) {

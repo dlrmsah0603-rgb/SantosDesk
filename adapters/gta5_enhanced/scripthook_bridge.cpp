@@ -51,6 +51,9 @@ constexpr UINT64 kDestroyCam                         = 0x865908C81A2C22E9ULL;
 constexpr UINT64 kSetControlValueNextFrame           = 0xE8A25867FBA3B05EULL;
 constexpr UINT64 kEndTextCommandDisplayHelp          = 0x238FFE5C7B0498A6ULL;
 constexpr UINT64 kHideHelpTextThisFrame              = 0xD46923FC481CA285ULL;
+constexpr UINT64 kHideHudAndRadarThisFrame           = 0x719FF505F097FD20ULL;
+constexpr UINT64 kDisplayRadar                       = 0xA0EBB943C300E693ULL;
+constexpr UINT64 kDisableAllControlActions           = 0x5F4B6931816E599BULL;
 constexpr UINT64 kSetEntityVisible                   = 0xEA1C610A04DB6BBBULL;
 constexpr UINT64 kSetReducePedModelBudget            = 0x77B5F9A36BF96710ULL;
 constexpr UINT64 kSetReduceVehicleModelBudget        = 0x80C527893080CCF3ULL;
@@ -296,9 +299,11 @@ void ScriptHookBridge::ReleaseLockedCamera() {
             InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                natives::kSetEntityVisible, targetPed, true, false);
         }
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                           natives::kDisplayRadar, true);
         pedHiddenByUs_ = false;
         hiddenPedHandle_ = 0;
-        SANTOS_LOG_INFO("[SHV] Restored player ped visibility (ped=%d)", targetPed);
+        SANTOS_LOG_INFO("[SHV] Restored player ped visibility and radar (ped=%d)", targetPed);
     }
     if (lockedCamHandle_ == 0 || !fnNativeInit_ || !fnNativePush64_ || !fnNativeCall_) {
         return;
@@ -429,16 +434,26 @@ void ScriptHookBridge::TickScript() {
             InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvChannel, -1);
         }
         InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kHideHelpTextThisFrame);
+        if (curState == SessionState::ActivePc) {
+            // Suppress all GTA gameplay/camera controls while operating the virtual PC
+            // so the engine does not poll mouse look or re-center the cursor.
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kDisableAllControlActions, 0);
+        }
         // Hide the local player ped while the scripted TV camera is locked
         // (GTA's native TV script hides the ped in zoomed view, then restores it when stopped).
         if (lockedCamHandle_ != 0 && ped != 0) {
             if (!pedHiddenByUs_ || hiddenPedHandle_ != ped) {
                 pedHiddenByUs_ = true;
                 hiddenPedHandle_ = ped;
-                SANTOS_LOG_INFO("[SHV] Hiding player ped while TV camera is locked (ped=%d)", ped);
+                SANTOS_LOG_INFO("[SHV] Hiding player ped and radar while TV camera is locked (ped=%d)", ped);
             }
             InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                                natives::kSetEntityVisible, ped, false, false);
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kDisplayRadar, false);
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kHideHudAndRadarThisFrame);
         }
     } else {
         tvPowerOffSent_ = false;

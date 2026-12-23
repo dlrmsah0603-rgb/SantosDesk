@@ -26,6 +26,7 @@ constexpr UINT kMsgHideShell       = WM_APP + 102;
 constexpr UINT kMsgTrayIcon        = WM_APP + 103;
 constexpr UINT kMsgApplyConfig     = WM_APP + 104;
 constexpr UINT kMsgBrowseWallpaper = WM_APP + 105;
+constexpr UINT kMsgActivateShell   = WM_APP + 106;
 
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -197,8 +198,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     santos::RuntimeConfig pendingConfig = config;
     std::atomic<uint64_t> serverSeq{1000};
     std::atomic<santos::SessionState> lastClientState{santos::SessionState::NoSignal};
+    std::atomic<DWORD> registeredClientPid{0};
+
+    auto allowGameForeground = [&]() {
+        const DWORD pid = registeredClientPid.load();
+        if (pid != 0) {
+            AllowSetForegroundWindow(pid);
+        }
+    };
 
     auto performUnmountAndCleanup = [&](bool saveLayout) {
+        allowGameForeground();
         if (gMainThreadId != 0) {
             PostThreadMessageW(gMainThreadId, kMsgHideShell, saveLayout ? 1 : 0, 0);
         }
@@ -211,6 +221,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     shell.Initialize(
         [&]() {
+            allowGameForeground();
             santos::IpcEnvelope env{};
             env.type = santos::IpcMessageType::PowerOffRequested;
             env.seq = serverSeq.fetch_add(1);
@@ -306,6 +317,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         },
         [&](const std::string& action) {
             if (action == "power_off") {
+                allowGameForeground();
                 santos::IpcEnvelope env{};
                 env.type = santos::IpcMessageType::PowerOffRequested;
                 env.seq = serverSeq.fetch_add(1);
@@ -342,6 +354,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 case santos::IpcMessageType::RegisterClient: {
                     const DWORD pid = env.payload.value("pid", 0u);
                     const std::string procName = env.payload.value("processName", std::string("unknown"));
+                    registeredClientPid.store(pid);
+                    shell.SetExcludedProcessId(pid);
                     watchdog.RegisterTarget(pid, procName);
                     // Push current persisted config to newly connected client
                     santos::IpcEnvelope cfgEnv{};
@@ -427,8 +441,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     santos::SessionTelemetry tel{};
                     try {
                         tel = env.payload.get<santos::SessionTelemetry>();
-                        lastClientState.store(tel.state);
+                        const auto prevState = lastClientState.exchange(tel.state);
                         webServer.UpdateTelemetry(tel);
+                        if (tel.state == santos::SessionState::ActivePc &&
+                            prevState != santos::SessionState::ActivePc &&
+                            gMainThreadId != 0) {
+                            PostThreadMessageW(gMainThreadId, kMsgActivateShell, 0, 0);
+                        }
                     } catch (...) {}
                     break;
                 }
@@ -446,6 +465,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         },
         [&]() {
             lastClientState.store(santos::SessionState::NoSignal);
+            registeredClientPid.store(0);
+            shell.SetExcludedProcessId(0);
             watchdog.NotifyClientDisconnected();
         });
 
@@ -486,6 +507,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
             if (msg.message == kMsgBrowseWallpaper) {
                 shell.ChooseWallpaperDialog();
+                continue;
+            }
+            if (msg.message == kMsgActivateShell) {
+                shell.ActivateForInput();
                 continue;
             }
         }

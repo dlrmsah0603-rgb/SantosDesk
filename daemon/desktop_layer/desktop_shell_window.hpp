@@ -41,6 +41,8 @@ public:
 
     void SetCoverTaskbar(bool cover);
     bool GetCoverTaskbar() const noexcept { return coverTaskbar_; }
+    void SetExcludedProcessId(DWORD pid) noexcept { excludedGamePid_.store(pid); }
+    void ActivateForInput();
 
     void SetWallpaperPath(const std::wstring& path, bool notifyCallback = false);
     const std::wstring& GetWallpaperPath() const noexcept { return wallpaperPath_; }
@@ -86,6 +88,12 @@ private:
     void StopFolderWatcher();
     void WatcherThreadMain();
 
+    void StartWindowEnforcer();
+    void StopWindowEnforcer();
+    static void CALLBACK WinEventProc(HWINEVENTHOOK hWinEventHook, DWORD event, HWND hwnd,
+                                      LONG idObject, LONG idChild, DWORD idEventThread, DWORD dwmsEventTime);
+    void HandleWindowEvent(DWORD event, HWND hwnd);
+
     static constexpr UINT kMsgReloadDesktop = WM_APP + 1;
     static constexpr int  kGridX            = 104;
     static constexpr int  kGridY            = 108;
@@ -130,6 +138,13 @@ private:
     std::atomic<bool> watcherRunning_{false};
     HANDLE            watcherStopEvent_ = nullptr;
     std::thread       watcherThread_;
+
+    std::atomic<DWORD>       excludedGamePid_{0};
+    HWINEVENTHOOK            winEventShowHook_ = nullptr;
+    HWINEVENTHOOK            winEventFgHook_   = nullptr;
+    std::unordered_set<HWND> baselineWindows_;
+    std::unordered_set<HWND> enforcedWindows_;
+    std::unordered_map<HWND, WINDOWPLACEMENT> savedBaselinePlacements_;
 };
 
 } // namespace santos::daemon

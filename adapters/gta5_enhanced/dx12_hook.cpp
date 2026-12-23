@@ -265,7 +265,8 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
         const RpSnapshot rp = shv.GetSnapshot();
         const bool tvHintActive = rp.tvScreenDrawTickMs > 0 &&
                                   (GetTickCount64() - rp.tvScreenDrawTickMs) < 500;
-        Dx12RtTracker::Instance().OnEndFrame(tvHintActive);
+        const bool keepTvCandidatesAlive = (gSession.GetState() != SessionState::NoSignal);
+        Dx12RtTracker::Instance().OnEndFrame(tvHintActive, keepTvCandidatesAlive);
     }
 
     return gOrigPresent(swapChain, syncInterval, flags);

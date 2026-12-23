@@ -42,7 +42,10 @@ private:
     static DWORD WINAPI HookedXInputGetState(DWORD dwUserIndex, void* pState);
     static BOOL  WINAPI HookedSetCursorPos(int x, int y);
     static BOOL  WINAPI HookedSetPhysicalCursorPos(int x, int y);
+    static BOOL  WINAPI HookedNtUserSetCursorPos(int x, int y);
     static BOOL  WINAPI HookedClipCursor(const RECT* lpRect);
+    static UINT  WINAPI HookedGetRawInputData(HRAWINPUT hRawInput, UINT uiCommand, LPVOID pData, PUINT pcbSize, UINT cbSizeHeader);
+    static UINT  WINAPI HookedGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader);
 
     void HandleGamepadCombo(WORD buttons);
 
@@ -55,7 +58,10 @@ private:
     std::atomic<bool> xinputHooked_{false};
     std::atomic<bool> setCursorPosHooked_{false};
     std::atomic<bool> setPhysicalCursorPosHooked_{false};
+    std::atomic<bool> ntSetCursorPosHooked_{false};
     std::atomic<bool> clipCursorHooked_{false};
+    std::atomic<bool> getRawInputDataHooked_{false};
+    std::atomic<bool> getRawInputBufferHooked_{false};
     bool              emergencyDownPrev_ = false;
 
     bool      comboHeld_      = false;

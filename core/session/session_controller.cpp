@@ -121,7 +121,7 @@ void SessionController::HandleDaemonPush(const IpcEnvelope& env) {
 }
 
 void SessionController::TransitionTo(SessionState newState) {
-    state_.store(newState);
+    const SessionState prevState = state_.exchange(newState);
     stateElapsedSec_ = 0.0f;
 
     if (gameAdapter_) {
@@ -133,10 +133,15 @@ void SessionController::TransitionTo(SessionState newState) {
         inputPausedByUser_ = false;
         const RuntimeConfig cfg = GetConfig();
         const bool shouldClip = !displayTarget_.isFallback || cfg.lockCursorOnFallback;
+        // Allow SantosDesk.Daemon to take foreground so the game releases OS/DirectInput mouse lock.
+        AllowSetForegroundWindow(ASFW_ANY);
         inputGuard_.SetActivePcCapture(true, displayTarget_.desktopRect, shouldClip);
     } else {
         renderer_.ClearBoundSource();
         inputGuard_.SetActivePcCapture(false, {}, false);
+        if (newState == SessionState::NoSignal && prevState == SessionState::ShuttingDown) {
+            inputGuard_.RestoreGameFocus();
+        }
     }
 
     SANTOS_LOG_INFO("[Session] State -> %s", ToString(newState));

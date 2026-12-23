@@ -12,16 +12,16 @@ SantosDesk/
 ├── daemon/                     # [Layer 1] SantosDesk.Daemon.exe (OS 제어, 독립 바탕화면, 웹 설정 서버)
 │   ├── vdd/                    # MttVDD 제어 및 모니터 폴백 탐색
 │   ├── watchdog/               # 타겟 프로세스 종료/크래시 감시 및 안전 복구
-│   ├── desktop_layer/          # %USERPROFILE%\SantosDesk_Desktop 전용 HWND_BOTTOM 셸 (D2D/DW/WIC)
+│   ├── desktop_layer/          # %USERPROFILE%\SantosDesk_Desktop 전용 HWND_BOTTOM 셸, WinEvent 창 배치·복원
 │   └── web_server/             # 로컬 HTTP 설정 서버 (http://localhost:28500)
 ├── core/                       # [Layer 2] SantosDesk.Core.lib (범용 DX12 코어)
 │   ├── sources/                # DesktopDuplicationSource (D3D11.4 Zero-Copy) + LibretroSource 스텁
-│   ├── renderer/               # DX12 Quad Blit + D3D12MA + 커서 합성 + RT 배리어 보호
-│   ├── shaders/                # HLSL SM 6.0 셰이더 (dxc.exe 오프라인 컴파일)
-│   ├── input_vram/             # Always Focused 패치, ClipCursor, XInput 차단, IDXGIDevice3::Trim()
-│   └── session/                # Disguised Loading 상태 머신 및 Named Pipe IPC 클라이언트
+│   ├── renderer/               # DX12 Quad Blit (16슬롯 회전 RTV 힙) + D3D12MA + 커서 합성 + RT 배리어 보호
+│   ├── shaders/                # HLSL SM 6.0 셰이더 (4×4 슈퍼샘플링 다운스케일 + FSR RCAS, dxc.exe 컴파일)
+│   ├── input_vram/             # Raw Input/NtUserSetCursorPos/ClipCursor 훅, XInput 차단, 종료 시 커서 복귀, VRAM Trim
+│   └── session/                # Disguised Loading 상태 머신, 포그라운드 핸드오프 및 Named Pipe IPC 클라이언트
 ├── adapters/
-│   └── gta5_enhanced/          # [Layer 3] SantosDesk.Adapter.GTA5E.asi (안티치트 가드, DX12 훅, RE 스텁)
+│   └── gta5_enhanced/          # [Layer 3] SantosDesk.Adapter.GTA5E.asi (안티치트 가드, ScriptHookV 브리지, DX12 RT 트래커)
 └── testhost/                   # [검증용] SantosDesk.TestHost.exe (가상 TV FBO 독립 DX12 앱)
 ```
 
@@ -69,15 +69,16 @@ cmake --build build --config Debug --parallel
 
 - `SantosDesk.Adapter.GTA5E.asi`는 **싱글플레이 오프라인(`-nobattleye`) 전용**입니다.
 - `-nobattleye` 인자가 없거나 BattlEye/온라인 세션(`NETWORK_IS_SESSION_STARTED`)이 감지되면 즉시 언로드됩니다.
-- **하이브리드 구조:** 동적 `ScriptHookV.dll` 런타임 브리지(RP 상태·프롬프트·스트리밍 스로틀/프리웜·온라인 감지) + DX12 오프스크린 RT 트래커(`CreateRenderTargetView`, `OMSetRenderTargets`, `ResourceBarrier`, `ResizeBuffers`) + 기본 숨김 **`F9` ImGui RT 인스펙터**.
-- **인게임 조작 (엄격한 RP 모드):**
-  - 실내 소파 착석 + TV ON → **`H`**: `HDMI 2 / PC` 전환 (TV 음소거 + 안내 표시)
-  - `HDMI 2 / PC` 선택 상태 → **`E`** 또는 **`F8`**: 가상 PC 부팅
-  - 개발/검증용 오버레이: **`F9`** (RT 후보 확인, `Lock`/`Save`, `Bypass RP Check (Debug)`)
-- **배포 스크립트:**
+- **하이브리드 구조:** 동적 `ScriptHookV.dll` 런타임 브리지(카메라 고정, 캐릭터·미니맵 동시 숨김/복구, `DISABLE_ALL_CONTROL_ACTIONS`, 스트리밍 스로틀/프리웜, 온라인 감지) + DX12 단일 타겟 RT 트래커(`ResourceBarrier` 상태 검증 및 `ERR_GFX_STATE` 방지) + 기본 숨김 **`F9` ImGui RT 인스펙터**(`[TV:N]` 프로브 태그).
+- **인게임 조작:**
+  - 실내 TV 시청 중 **`F8`**: 가상 PC 모드 즉시 전환/종료 (종료 시 캐릭터·미니맵 복구 및 마우스 커서 GTA 창 중앙 복귀)
+  - **`H`**: `HDMI 2 / PC` 수동 채널 전환 (TV 음소거 + 안내 표시)
+  - **`F9`**: 개발/검증용 RT 인스펙터 토글 (`Lock`/`Save`, `Probe tvscreen`, `Bypass RP Check`)
+- **권장 가상 모니터 설정:** GTA V TV FBO(`512×256 BGRA8`)의 정확한 2:1 정수 배율인 **`1024×512 @ 60Hz (배율 100%)`**을 권장합니다. (레이 트레이싱 RTGI 활성화 시 순백 UI가 발광 광원으로 샘플링되어 벽면에 하얀 점(fireflies)이 보일 수 있습니다.)
+- **배포 스크립트 (관리자 권한 PowerShell):**
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy_gta5e.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\deploy_gta5e.ps1 -Config Debug
 ```
 
 ## 주요 설정

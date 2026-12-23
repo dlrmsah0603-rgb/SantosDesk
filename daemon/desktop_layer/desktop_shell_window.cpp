@@ -89,7 +89,11 @@ bool IsIgnoredShellWindow(HWND hwnd, HWND excludeHwnd) {
     if (GetClassNameW(hwnd, cls, 128) > 0) {
         const std::wstring c = cls;
         if (c == L"Progman" || c == L"WorkerW" ||
-            c == L"Shell_TrayWnd" || c == L"Shell_SecondaryTrayWnd") {
+            c == L"Shell_TrayWnd" || c == L"Shell_SecondaryTrayWnd" ||
+            c == L"MultitaskingViewFrame" || c == L"TaskSwitcherWnd" ||
+            c == L"TaskListThumbnailWnd" || c == L"XamlExplorerHostIslandWindow" ||
+            c == L"Windows.UI.Core.CoreWindow" || c == L"NotifyIconOverflowWindow" ||
+            c == L"TopLevelWindowForOverflowXamlIsland" || c == L"ForegroundStaging") {
             return true;
         }
     }
@@ -120,27 +124,74 @@ std::unordered_set<HWND> SnapshotVisibleTopLevelWindows(HWND excludeHwnd) {
     return result;
 }
 
+DesktopShellWindow* gActiveShellForWinEvent = nullptr;
+
+bool MoveWindowIntoRectIfOutside(HWND h, const RECT& targetRect, bool bringToFront) {
+    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
+    RECT wr{};
+    if (!GetWindowRect(h, &wr)) return false;
+    const int curW = wr.right - wr.left;
+    const int curH = wr.bottom - wr.top;
+    if (curW < 100 || curH < 60) return false;
+
+    const int cx = (wr.left + wr.right) / 2;
+    const int cy = (wr.top + wr.bottom) / 2;
+    const bool insideTarget =
+        cx >= targetRect.left && cx < targetRect.right &&
+        cy >= targetRect.top && cy < targetRect.bottom;
+    if (insideTarget) return false;
+
+    const bool wasZoomed = IsZoomed(h) != FALSE;
+    if (wasZoomed) {
+        ShowWindow(h, SW_RESTORE);
+        GetWindowRect(h, &wr);
+    }
+    const int targetW = targetRect.right - targetRect.left;
+    const int targetH = targetRect.bottom - targetRect.top;
+    const LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE);
+    const bool isBorderlessPopup = ((style & WS_POPUP) != 0) && ((style & WS_CAPTION) == 0);
+    const int availW = isBorderlessPopup ? targetW : std::max<int>(480, targetW - 48);
+    const int availH = isBorderlessPopup ? targetH : std::max<int>(360, targetH - 80);
+    const int wNow = std::max<int>(1, wr.right - wr.left);
+    const int hNow = std::max<int>(1, wr.bottom - wr.top);
+    const int winW = std::min(wNow, availW);
+    const int winH = std::min(hNow, availH);
+    const int dstX = targetRect.left + (targetW - winW) / 2;
+    const int dstY = targetRect.top + (isBorderlessPopup ? 0 : std::max<int>(16, (targetH - winH) / 2));
+    SetWindowPos(h, HWND_TOP, dstX, dstY, winW, winH, SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+    if (wasZoomed) {
+        ShowWindow(h, SW_MAXIMIZE);
+    }
+    if (bringToFront) {
+        SetForegroundWindow(h);
+    }
+    return true;
+}
+
 void ScheduleMoveNewWindowToRect(std::unordered_set<HWND> beforeWindows,
                                  DWORD launchedPid,
                                  RECT targetRect,
                                  HWND shellHwnd) {
-    std::thread([before = std::move(beforeWindows), launchedPid, targetRect, shellHwnd]() {
-        struct SearchCtx {
-            const std::unordered_set<HWND>* before;
-            DWORD launchedPid;
-            HWND shellHwnd;
-            HWND bestMatch;
-            int  bestScore;
-        };
+    std::thread([before = std::move(beforeWindows), launchedPid, targetRect, shellHwnd]() mutable {
+        std::unordered_set<HWND> moved;
+        // Track up to 12 seconds so launchers/splash screens followed by a main window are all caught.
+        for (int attempt = 0; attempt < 120; ++attempt) {
+            Sleep(100);
 
-        for (int attempt = 0; attempt < 60; ++attempt) {
-            Sleep(50);
+            struct SearchCtx {
+                const std::unordered_set<HWND>* before;
+                const std::unordered_set<HWND>* moved;
+                DWORD launchedPid;
+                HWND shellHwnd;
+                std::vector<HWND> matches;
+            };
 
-            SearchCtx ctx{&before, launchedPid, shellHwnd, nullptr, -1};
+            SearchCtx ctx{&before, &moved, launchedPid, shellHwnd, {}};
             EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
                 auto* c = reinterpret_cast<SearchCtx*>(lParam);
                 if (IsIgnoredShellWindow(hwnd, c->shellHwnd)) return TRUE;
                 if (c->before->find(hwnd) != c->before->end()) return TRUE;
+                if (c->moved->find(hwnd) != c->moved->end()) return TRUE;
 
                 DWORD pid = 0;
                 GetWindowThreadProcessId(hwnd, &pid);
@@ -149,54 +200,22 @@ void ScheduleMoveNewWindowToRect(std::unordered_set<HWND> beforeWindows,
                 GetClassNameW(hwnd, cls, 128);
                 const std::wstring className = cls;
 
-                int score = 0;
-                if (c->launchedPid != 0 && pid == c->launchedPid) {
-                    score += 100;
-                }
-                if (className == L"CabinetWClass") {
-                    score += 50;
-                }
-                if ((style & (WS_CAPTION | WS_THICKFRAME)) != 0) {
-                    score += 10;
-                }
-
-                if (score > c->bestScore) {
-                    c->bestScore = score;
-                    c->bestMatch = hwnd;
+                const bool pidMatch = (c->launchedPid != 0 && pid == c->launchedPid);
+                const bool looksApp = (className == L"CabinetWClass") ||
+                                      ((style & (WS_CAPTION | WS_THICKFRAME)) != 0) ||
+                                      ((style & WS_POPUP) != 0);
+                if (pidMatch || looksApp) {
+                    c->matches.push_back(hwnd);
                 }
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&ctx));
 
-            if (ctx.bestMatch && IsWindow(ctx.bestMatch)) {
-                HWND h = ctx.bestMatch;
-                RECT wr{};
-                if (GetWindowRect(h, &wr)) {
-                    const int cx = (wr.left + wr.right) / 2;
-                    const int cy = (wr.top + wr.bottom) / 2;
-                    const bool insideTarget =
-                        cx >= targetRect.left && cx < targetRect.right &&
-                        cy >= targetRect.top && cy < targetRect.bottom;
-                    if (!insideTarget) {
-                        if (IsZoomed(h)) {
-                            ShowWindow(h, SW_RESTORE);
-                            GetWindowRect(h, &wr);
-                        }
-                        const int targetW = targetRect.right - targetRect.left;
-                        const int targetH = targetRect.bottom - targetRect.top;
-                        const int availW = std::max<int>(480, targetW - 48);
-                        const int availH = std::max<int>(360, targetH - 80);
-                        const int curW = std::max<int>(1, wr.right - wr.left);
-                        const int curH = std::max<int>(1, wr.bottom - wr.top);
-                        const int winW = std::min(curW, availW);
-                        const int winH = std::min(curH, availH);
-                        const int dstX = targetRect.left + (targetW - winW) / 2;
-                        const int dstY = targetRect.top + std::max<int>(16, (targetH - winH) / 2);
-                        SetWindowPos(h, HWND_TOP, dstX, dstY, winW, winH,
-                                     SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
-                        SetForegroundWindow(h);
-                    }
+            for (HWND h : ctx.matches) {
+                if (MoveWindowIntoRectIfOutside(h, targetRect, true)) {
+                    moved.insert(h);
+                } else {
+                    before.insert(h);
                 }
-                break;
             }
         }
     }).detach();
@@ -310,7 +329,7 @@ bool DesktopShellWindow::Initialize(PowerOffCallback onPowerOff,
     RegisterClassExW(&wc);
 
     hwnd_ = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
         kShellWindowClass,
         L"SantosDesk Isolated Desktop",
         WS_POPUP,
@@ -335,6 +354,7 @@ bool DesktopShellWindow::Initialize(PowerOffCallback onPowerOff,
 }
 
 void DesktopShellWindow::Shutdown() {
+    StopWindowEnforcer();
     StopFolderWatcher();
     if (hwnd_) {
         SaveLayout();
@@ -381,6 +401,7 @@ bool DesktopShellWindow::ShowOnRect(const RECT& desktopRect) {
     SetWindowPos(hwnd_, HWND_BOTTOM, currentRect_.left, currentRect_.top, w, h,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     visible_.store(true);
+    StartWindowEnforcer();
 
     DiscardRenderTarget();
     CreateRenderTarget();
@@ -520,12 +541,144 @@ int DesktopShellWindow::DeleteSelectedItems() {
 }
 
 void DesktopShellWindow::Hide(bool saveLayout) {
+    StopWindowEnforcer();
     if (!hwnd_) return;
     if (saveLayout) {
         SaveLayout();
     }
     ShowWindow(hwnd_, SW_HIDE);
     visible_.store(false);
+}
+
+void DesktopShellWindow::ActivateForInput() {
+    if (!hwnd_ || !visible_.load()) return;
+    // Take OS foreground away from the game so DirectInput8 / OS mouse capture releases,
+    // while WM_WINDOWPOSCHANGING keeps this shell at HWND_BOTTOM.
+    SetForegroundWindow(hwnd_);
+    SetActiveWindow(hwnd_);
+    if (monitorRect_.right > monitorRect_.left && monitorRect_.bottom > monitorRect_.top) {
+        POINT curPt{};
+        if (GetCursorPos(&curPt)) {
+            const bool inside =
+                curPt.x >= monitorRect_.left && curPt.x < monitorRect_.right &&
+                curPt.y >= monitorRect_.top  && curPt.y < monitorRect_.bottom;
+            if (!inside) {
+                SetCursorPos((monitorRect_.left + monitorRect_.right) / 2,
+                             (monitorRect_.top + monitorRect_.bottom) / 2);
+            }
+        }
+        ClipCursor(&monitorRect_);
+    }
+    SANTOS_LOG_INFO("[Shell] Activated virtual desktop foreground for input handoff");
+}
+
+void DesktopShellWindow::StartWindowEnforcer() {
+    StopWindowEnforcer();
+    baselineWindows_ = SnapshotVisibleTopLevelWindows(hwnd_);
+    enforcedWindows_.clear();
+    savedBaselinePlacements_.clear();
+    gActiveShellForWinEvent = this;
+    winEventShowHook_ = SetWinEventHook(
+        EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW,
+        nullptr, &DesktopShellWindow::WinEventProc,
+        0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    winEventFgHook_ = SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+        nullptr, &DesktopShellWindow::WinEventProc,
+        0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    SANTOS_LOG_INFO("[Shell] Active window enforcer started (baseline=%zu, excludedPid=%lu)",
+                    baselineWindows_.size(), excludedGamePid_.load());
+}
+
+void DesktopShellWindow::StopWindowEnforcer() {
+    if (winEventShowHook_) {
+        UnhookWinEvent(winEventShowHook_);
+        winEventShowHook_ = nullptr;
+    }
+    if (winEventFgHook_) {
+        UnhookWinEvent(winEventFgHook_);
+        winEventFgHook_ = nullptr;
+    }
+    if (gActiveShellForWinEvent == this) {
+        gActiveShellForWinEvent = nullptr;
+    }
+    // Restore pre-existing windows that were pulled onto the virtual monitor back to their original monitor/bounds.
+    for (const auto& [h, origWp] : savedBaselinePlacements_) {
+        if (!IsWindow(h) || !IsWindowVisible(h)) continue;
+        WINDOWPLACEMENT wp = origWp;
+        if (wp.showCmd == SW_SHOWNORMAL) {
+            wp.showCmd = SW_SHOWNOACTIVATE;
+        }
+        SetWindowPlacement(h, &wp);
+    }
+    if (!savedBaselinePlacements_.empty()) {
+        SANTOS_LOG_INFO("[Shell] Restored %zu pre-existing window(s) to original monitor",
+                        savedBaselinePlacements_.size());
+    }
+    savedBaselinePlacements_.clear();
+    baselineWindows_.clear();
+    enforcedWindows_.clear();
+}
+
+void CALLBACK DesktopShellWindow::WinEventProc(HWINEVENTHOOK,
+                                               DWORD event,
+                                               HWND hwnd,
+                                               LONG idObject,
+                                               LONG idChild,
+                                               DWORD,
+                                               DWORD) {
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !hwnd) {
+        return;
+    }
+    DesktopShellWindow* self = gActiveShellForWinEvent;
+    if (self) {
+        self->HandleWindowEvent(event, hwnd);
+    }
+}
+
+void DesktopShellWindow::HandleWindowEvent(DWORD event, HWND hwnd) {
+    if (!visible_.load() || !hwnd || hwnd == hwnd_ || !IsWindow(hwnd)) return;
+    if (currentRect_.right <= currentRect_.left || currentRect_.bottom <= currentRect_.top) return;
+    const bool isForeground = (event == EVENT_SYSTEM_FOREGROUND);
+    const bool isBaseline = (baselineWindows_.find(hwnd) != baselineWindows_.end());
+    // Background show events from pre-existing windows stay on their original monitor;
+    // explicitly focusing an already-open window pulls it onto the virtual monitor.
+    if (!isForeground) {
+        if (isBaseline) return;
+        if (enforcedWindows_.find(hwnd) != enforcedWindows_.end()) return;
+    }
+    if (IsIgnoredShellWindow(hwnd, hwnd_)) return;
+
+    // Skip child windows or transient tool windows
+    if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0) return;
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (GetWindow(hwnd, GW_OWNER) != nullptr && (style & WS_CAPTION) == 0) return;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    const DWORD excludedPid = excludedGamePid_.load();
+    if (pid == 0 || pid == GetCurrentProcessId() || (excludedPid != 0 && pid == excludedPid)) {
+        return;
+    }
+
+    WINDOWPLACEMENT beforeWp{};
+    beforeWp.length = sizeof(WINDOWPLACEMENT);
+    const bool needSaveOriginal = isBaseline && (savedBaselinePlacements_.find(hwnd) == savedBaselinePlacements_.end());
+    const bool gotBeforeWp = needSaveOriginal && (GetWindowPlacement(hwnd, &beforeWp) != FALSE);
+
+    if (MoveWindowIntoRectIfOutside(hwnd, currentRect_, false)) {
+        if (gotBeforeWp) {
+            savedBaselinePlacements_[hwnd] = beforeWp;
+        }
+        enforcedWindows_.insert(hwnd);
+        wchar_t title[128] = {};
+        GetWindowTextW(hwnd, title, 128);
+        SANTOS_LOG_INFO("[Shell] Relocated %s window '%s' (pid=%lu) to virtual monitor",
+                        isBaseline ? "focused existing" : "new",
+                        WideToUtf8(title).c_str(), pid);
+    }
 }
 
 void DesktopShellWindow::SaveLayout() {
@@ -1235,9 +1388,9 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         }
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
-                SANTOS_LOG_INFO("[Shell] Escape key pressed -> returning to game");
-                if (onPowerOff_) {
-                    onPowerOff_();
+                if (!selectedIndices_.empty()) {
+                    selectedIndices_.clear();
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
             }

@@ -14,6 +14,8 @@ using XInputGetStateFn       = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using SetCursorPosFn         = BOOL(WINAPI*)(int, int);
 using SetPhysicalCursorPosFn = BOOL(WINAPI*)(int, int);
 using ClipCursorFn           = BOOL(WINAPI*)(const RECT*);
+using GetRawInputDataFn      = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+using GetRawInputBufferFn    = UINT(WINAPI*)(PRAWINPUT, PUINT, UINT);
 
 FocusAndInputGuard*    gActiveGuard               = nullptr;
 XInputGetStateFn       gOrigXInputGetState        = nullptr;
@@ -21,12 +23,29 @@ SetCursorPosFn         gOrigSetCursorPos          = nullptr;
 void*                  gSetCursorPosTarget        = nullptr;
 SetPhysicalCursorPosFn gOrigSetPhysicalCursorPos  = nullptr;
 void*                  gSetPhysicalCursorPosTarget= nullptr;
+SetCursorPosFn         gOrigNtUserSetCursorPos    = nullptr;
+void*                  gNtUserSetCursorPosTarget  = nullptr;
 ClipCursorFn           gOrigClipCursor            = nullptr;
 void*                  gClipCursorTarget          = nullptr;
+GetRawInputDataFn      gOrigGetRawInputData       = nullptr;
+void*                  gGetRawInputDataTarget     = nullptr;
+GetRawInputBufferFn    gOrigGetRawInputBuffer     = nullptr;
+void*                  gGetRawInputBufferTarget   = nullptr;
 
 std::atomic<bool> gLoggedBlockSetCursorPos{false};
 std::atomic<bool> gLoggedBlockSetPhysicalCursorPos{false};
+std::atomic<bool> gLoggedBlockNtSetCursorPos{false};
 std::atomic<bool> gLoggedBlockClipCursor{false};
+std::atomic<bool> gLoggedBlockRawInput{false};
+std::atomic<bool> gLoggedBlockRawInputBuffer{false};
+
+thread_local bool gBypassCursorHooks = false;
+
+struct ScopedBypassCursorHooks {
+    bool prev;
+    ScopedBypassCursorHooks() : prev(gBypassCursorHooks) { gBypassCursorHooks = true; }
+    ~ScopedBypassCursorHooks() { gBypassCursorHooks = prev; }
+};
 
 bool RectsEqual(const RECT& a, const RECT& b) noexcept {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
@@ -124,6 +143,42 @@ bool FocusAndInputGuard::Install(HWND gameWindow,
                     SANTOS_LOG_INFO("[InputGuard] Hooked user32!ClipCursor");
                 }
             }
+
+            void* rawDataProc = reinterpret_cast<void*>(GetProcAddress(user32, "GetRawInputData"));
+            if (rawDataProc && MH_CreateHook(rawDataProc,
+                                             reinterpret_cast<void*>(&FocusAndInputGuard::HookedGetRawInputData),
+                                             reinterpret_cast<void**>(&gOrigGetRawInputData)) == MH_OK) {
+                if (MH_EnableHook(rawDataProc) == MH_OK) {
+                    gGetRawInputDataTarget = rawDataProc;
+                    getRawInputDataHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked user32!GetRawInputData");
+                }
+            }
+
+            void* rawBufProc = reinterpret_cast<void*>(GetProcAddress(user32, "GetRawInputBuffer"));
+            if (rawBufProc && MH_CreateHook(rawBufProc,
+                                            reinterpret_cast<void*>(&FocusAndInputGuard::HookedGetRawInputBuffer),
+                                            reinterpret_cast<void**>(&gOrigGetRawInputBuffer)) == MH_OK) {
+                if (MH_EnableHook(rawBufProc) == MH_OK) {
+                    gGetRawInputBufferTarget = rawBufProc;
+                    getRawInputBufferHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked user32!GetRawInputBuffer");
+                }
+            }
+        }
+
+        HMODULE win32u = GetModuleHandleW(L"win32u.dll");
+        if (win32u) {
+            void* ntPosProc = reinterpret_cast<void*>(GetProcAddress(win32u, "NtUserSetCursorPos"));
+            if (ntPosProc && MH_CreateHook(ntPosProc,
+                                           reinterpret_cast<void*>(&FocusAndInputGuard::HookedNtUserSetCursorPos),
+                                           reinterpret_cast<void**>(&gOrigNtUserSetCursorPos)) == MH_OK) {
+                if (MH_EnableHook(ntPosProc) == MH_OK) {
+                    gNtUserSetCursorPosTarget = ntPosProc;
+                    ntSetCursorPosHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked win32u!NtUserSetCursorPos");
+                }
+            }
         }
     }
 
@@ -163,11 +218,32 @@ void FocusAndInputGuard::Uninstall() {
         gOrigSetPhysicalCursorPos = nullptr;
     }
 
+    if (ntSetCursorPosHooked_.exchange(false) && gNtUserSetCursorPosTarget) {
+        MH_DisableHook(gNtUserSetCursorPosTarget);
+        MH_RemoveHook(gNtUserSetCursorPosTarget);
+        gNtUserSetCursorPosTarget = nullptr;
+        gOrigNtUserSetCursorPos = nullptr;
+    }
+
     if (clipCursorHooked_.exchange(false) && gClipCursorTarget) {
         MH_DisableHook(gClipCursorTarget);
         MH_RemoveHook(gClipCursorTarget);
         gClipCursorTarget = nullptr;
         gOrigClipCursor = nullptr;
+    }
+
+    if (getRawInputDataHooked_.exchange(false) && gGetRawInputDataTarget) {
+        MH_DisableHook(gGetRawInputDataTarget);
+        MH_RemoveHook(gGetRawInputDataTarget);
+        gGetRawInputDataTarget = nullptr;
+        gOrigGetRawInputData = nullptr;
+    }
+
+    if (getRawInputBufferHooked_.exchange(false) && gGetRawInputBufferTarget) {
+        MH_DisableHook(gGetRawInputBufferTarget);
+        MH_RemoveHook(gGetRawInputBufferTarget);
+        gGetRawInputBufferTarget = nullptr;
+        gOrigGetRawInputBuffer = nullptr;
     }
 
     if (gameWindow_ && originalWndProc_ && IsWindow(gameWindow_)) {
@@ -190,10 +266,14 @@ void FocusAndInputGuard::SetActivePcCapture(bool captureEnabled,
     const bool doClip = captureEnabled && applyClipCursor && validRect;
     activeClipRect_ = doClip ? clipRect : RECT{};
     clipCursorApplied_.store(doClip);
+    ScopedBypassCursorHooks bypass;
     if (doClip) {
         gLoggedBlockSetCursorPos.store(false);
         gLoggedBlockSetPhysicalCursorPos.store(false);
+        gLoggedBlockNtSetCursorPos.store(false);
         gLoggedBlockClipCursor.store(false);
+        gLoggedBlockRawInput.store(false);
+        gLoggedBlockRawInputBuffer.store(false);
 
         POINT curPt{};
         if (GetCursorPos(&curPt)) {
@@ -238,6 +318,7 @@ void FocusAndInputGuard::MaintainClipCursor() {
     }
     RECT currentClip{};
     if (!GetClipCursor(&currentClip) || !RectsEqual(currentClip, activeClipRect_)) {
+        ScopedBypassCursorHooks bypass;
         if (gOrigClipCursor) {
             gOrigClipCursor(&activeClipRect_);
         } else {
@@ -250,6 +331,7 @@ void FocusAndInputGuard::ForceReleaseCursor() {
     capturingInput_.store(false);
     clipCursorApplied_.store(false);
     activeClipRect_ = {};
+    ScopedBypassCursorHooks bypass;
     if (gOrigClipCursor) {
         gOrigClipCursor(nullptr);
     } else {
@@ -266,17 +348,30 @@ void FocusAndInputGuard::RestoreGameFocus() {
     }
 
     const HWND fg = GetForegroundWindow();
-    if (fg == gameWindow_) {
-        return;
+    if (fg != gameWindow_) {
+        const DWORD curTid = GetCurrentThreadId();
+        const DWORD fgTid  = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const bool attached = (fgTid != 0 && fgTid != curTid) && AttachThreadInput(curTid, fgTid, TRUE);
+        BringWindowToTop(gameWindow_);
+        SetForegroundWindow(gameWindow_);
+        if (attached) {
+            AttachThreadInput(curTid, fgTid, FALSE);
+        }
     }
 
-    const DWORD curTid = GetCurrentThreadId();
-    const DWORD fgTid  = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
-    const bool attached = (fgTid != 0 && fgTid != curTid) && AttachThreadInput(curTid, fgTid, TRUE);
-    BringWindowToTop(gameWindow_);
-    SetForegroundWindow(gameWindow_);
-    if (attached) {
-        AttachThreadInput(curTid, fgTid, FALSE);
+    // Move cursor back onto the center of the GTA game window so it isn't left stranded on the virtual monitor.
+    RECT gameRect{};
+    if (GetWindowRect(gameWindow_, &gameRect) &&
+        gameRect.right > gameRect.left && gameRect.bottom > gameRect.top) {
+        const int cx = (gameRect.left + gameRect.right) / 2;
+        const int cy = (gameRect.top + gameRect.bottom) / 2;
+        ScopedBypassCursorHooks bypass;
+        if (gOrigSetCursorPos) {
+            gOrigSetCursorPos(cx, cy);
+        } else {
+            SetCursorPos(cx, cy);
+        }
+        SANTOS_LOG_INFO("[InputGuard] Restored cursor to GTA window center (%d, %d)", cx, cy);
     }
 }
 
@@ -396,7 +491,7 @@ DWORD WINAPI FocusAndInputGuard::HookedXInputGetState(DWORD dwUserIndex, void* p
 
 BOOL WINAPI FocusAndInputGuard::HookedSetCursorPos(int x, int y) {
     FocusAndInputGuard* self = gActiveGuard;
-    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+    if (!gBypassCursorHooks && self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
         if (!gLoggedBlockSetCursorPos.exchange(true)) {
             SANTOS_LOG_INFO("[InputGuard] Blocked game SetCursorPos(%d, %d)", x, y);
         }
@@ -410,7 +505,7 @@ BOOL WINAPI FocusAndInputGuard::HookedSetCursorPos(int x, int y) {
 
 BOOL WINAPI FocusAndInputGuard::HookedSetPhysicalCursorPos(int x, int y) {
     FocusAndInputGuard* self = gActiveGuard;
-    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+    if (!gBypassCursorHooks && self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
         if (!gLoggedBlockSetPhysicalCursorPos.exchange(true)) {
             SANTOS_LOG_INFO("[InputGuard] Blocked game SetPhysicalCursorPos(%d, %d)", x, y);
         }
@@ -422,9 +517,23 @@ BOOL WINAPI FocusAndInputGuard::HookedSetPhysicalCursorPos(int x, int y) {
     return gOrigSetPhysicalCursorPos(x, y);
 }
 
+BOOL WINAPI FocusAndInputGuard::HookedNtUserSetCursorPos(int x, int y) {
+    FocusAndInputGuard* self = gActiveGuard;
+    if (!gBypassCursorHooks && self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        if (!gLoggedBlockNtSetCursorPos.exchange(true)) {
+            SANTOS_LOG_INFO("[InputGuard] Blocked game NtUserSetCursorPos(%d, %d)", x, y);
+        }
+        return TRUE;
+    }
+    if (!gOrigNtUserSetCursorPos) {
+        return FALSE;
+    }
+    return gOrigNtUserSetCursorPos(x, y);
+}
+
 BOOL WINAPI FocusAndInputGuard::HookedClipCursor(const RECT* lpRect) {
     FocusAndInputGuard* self = gActiveGuard;
-    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+    if (!gBypassCursorHooks && self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
         if (!lpRect || !RectsEqual(*lpRect, self->activeClipRect_)) {
             if (!gLoggedBlockClipCursor.exchange(true)) {
                 if (lpRect) {
@@ -441,6 +550,56 @@ BOOL WINAPI FocusAndInputGuard::HookedClipCursor(const RECT* lpRect) {
         return FALSE;
     }
     return gOrigClipCursor(lpRect);
+}
+
+UINT WINAPI FocusAndInputGuard::HookedGetRawInputData(HRAWINPUT hRawInput,
+                                                      UINT uiCommand,
+                                                      LPVOID pData,
+                                                      PUINT pcbSize,
+                                                      UINT cbSizeHeader) {
+    if (!gOrigGetRawInputData) {
+        return static_cast<UINT>(-1);
+    }
+    const UINT res = gOrigGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    FocusAndInputGuard* self = gActiveGuard;
+    if (res != static_cast<UINT>(-1) && pData != nullptr && uiCommand == RID_INPUT &&
+        self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        auto* raw = static_cast<RAWINPUT*>(pData);
+        if (raw->header.dwType == RIM_TYPEMOUSE) {
+            raw->data.mouse.lLastX = 0;
+            raw->data.mouse.lLastY = 0;
+            raw->data.mouse.usButtonFlags = 0;
+            raw->data.mouse.usButtonData = 0;
+            if (!gLoggedBlockRawInput.exchange(true)) {
+                SANTOS_LOG_INFO("[InputGuard] Suppressed game GetRawInputData mouse payload");
+            }
+        } else if (raw->header.dwType == RIM_TYPEKEYBOARD) {
+            raw->data.keyboard.VKey = 0;
+            raw->data.keyboard.MakeCode = 0;
+            raw->data.keyboard.Flags = 0;
+            raw->data.keyboard.Message = 0;
+        }
+    }
+    return res;
+}
+
+UINT WINAPI FocusAndInputGuard::HookedGetRawInputBuffer(PRAWINPUT pData,
+                                                        PUINT pcbSize,
+                                                        UINT cbSizeHeader) {
+    FocusAndInputGuard* self = gActiveGuard;
+    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        if (!gLoggedBlockRawInputBuffer.exchange(true)) {
+            SANTOS_LOG_INFO("[InputGuard] Suppressed game GetRawInputBuffer");
+        }
+        if (pData == nullptr && pcbSize != nullptr) {
+            *pcbSize = 0;
+        }
+        return 0;
+    }
+    if (!gOrigGetRawInputBuffer) {
+        return static_cast<UINT>(-1);
+    }
+    return gOrigGetRawInputBuffer(pData, pcbSize, cbSizeHeader);
 }
 
 } // namespace santos::core
