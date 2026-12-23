@@ -199,18 +199,54 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
 
         gSession.Tick(dt);
         gInspector.PollToggleHotkey();
+        const bool inspectorVisible = gInspector.IsVisible();
+        static bool gPausedForInspector = false;
+        if (gSession.GetState() == SessionState::ActivePc) {
+            if (inspectorVisible && !gPausedForInspector) {
+                gSession.SetInputCapturePaused(true);
+                gPausedForInspector = true;
+            } else if (!inspectorVisible && gPausedForInspector) {
+                gSession.SetInputCapturePaused(false);
+                gPausedForInspector = false;
+            }
+        } else {
+            gPausedForInspector = false;
+        }
 
-        TvRenderTargetDesc tvDesc{};
-        const bool drawTv = gAdapter.ShouldRenderTvFbo(gSession.GetState()) &&
-                            gAdapter.GetActiveTvRenderTarget(tvDesc);
-        const bool drawInspector = gInspector.IsVisible();
+        const bool probeAll512 = gInspector.IsProbeAll512Enabled();
+        const bool hasManualLock = (Dx12RtTracker::Instance().GetLockedResource() != nullptr);
+        const bool wantsTv = gAdapter.ShouldRenderTvFbo(gSession.GetState()) ||
+                             (inspectorVisible && (hasManualLock || probeAll512));
+        const auto tvTargets = wantsTv
+            ? Dx12RtTracker::Instance().ResolveMatchingTvTargets(probeAll512)
+            : std::vector<TvRenderTargetDesc>{};
+        const bool drawTv = !tvTargets.empty();
+        const bool drawInspector = inspectorVisible;
 
         if (drawTv || drawInspector) {
             Dx12RtTracker::ScopedInternalRtvGuard guard;
             if (SUCCEEDED(gBlitAllocator->Reset()) &&
                 SUCCEEDED(gBlitCmdList->Reset(gBlitAllocator.Get(), nullptr))) {
                 if (drawTv) {
-                    gSession.Render(gBlitCmdList.Get());
+                    static uint64_t gLastLogTickMs = 0;
+                    static size_t   gLastLogCount  = 0;
+                    const uint64_t nowMs = GetTickCount64();
+                    if (tvTargets.size() != gLastLogCount || (nowMs - gLastLogTickMs) >= 3000) {
+                        gLastLogCount  = tvTargets.size();
+                        gLastLogTickMs = nowMs;
+                        const auto& t0 = tvTargets.front();
+                        SANTOS_LOG_INFO("[GTA5E Hook] Rendering %zu TV FBO target(s) (first=%ux%u fmt=%s state=%s, probeAll512=%d)",
+                                        tvTargets.size(),
+                                        t0.width, t0.height,
+                                        Dx12RtTracker::FormatToShortName(t0.format),
+                                        Dx12RtTracker::ResourceStateToShortName(t0.currentState),
+                                        probeAll512 ? 1 : 0);
+                    }
+                    for (const auto& t : tvTargets) {
+                        gAdapter.SetInterceptedTvTarget(t);
+                        gSession.Render(gBlitCmdList.Get());
+                    }
+                    gAdapter.ClearInterceptedTvTarget();
                 }
                 if (drawInspector) {
                     gInspector.RenderIfVisible(

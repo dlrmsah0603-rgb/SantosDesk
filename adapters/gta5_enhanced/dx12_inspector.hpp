@@ -29,6 +29,7 @@ public:
 
     void PollToggleHotkey();
     bool IsVisible() const noexcept { return visible_.load(); }
+    bool IsProbeAll512Enabled() const noexcept { return probeAll512_.load(); }
 
     void OnBeforeResizeBuffers();
     void EnsureBackBuffers(IDXGISwapChain* swapChain);
@@ -48,6 +49,7 @@ private:
     ID3D12Device*     device_          = nullptr;
     bool              initialized_     = false;
     std::atomic<bool> visible_{false};
+    std::atomic<bool> probeAll512_{false};
     bool              f9Prev_          = false;
 
     DXGI_FORMAT       backBufferFormat_ = DXGI_FORMAT_R8G8B8A8_UNORM;

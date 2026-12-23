@@ -305,10 +305,12 @@ bool TvBlitRenderer::CreateDescriptorHeaps() {
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    rtvDesc.NumDescriptors = 1;
+    rtvDesc.NumDescriptors = 16;
     if (FAILED(device_->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(rtvHeap_.GetAddressOf())))) {
         return false;
     }
+    rtvIncSize_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    rtvSlot_ = 0;
     return true;
 }
 
@@ -575,10 +577,13 @@ void TvBlitRenderer::RenderToTvFbo(ID3D12GraphicsCommandList* cmdList,
         cmdList->ResourceBarrier(1, &b);
     }
 
-    // Use provided RTV handle or create a transient one in our internal heap
+    // Use provided RTV handle or allocate a unique rotating slot in our internal heap
+    // so rendering multiple ring-buffer targets in one command list never clobbers descriptors.
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = target.rtvHandle;
     if (rtv.ptr == 0) {
         rtv = rtvHeap_->GetCPUDescriptorHandleForHeapStart();
+        rtv.ptr += static_cast<SIZE_T>(rtvSlot_) * rtvIncSize_;
+        rtvSlot_ = (rtvSlot_ + 1u) % 16u;
         D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
         rtvDesc.Format = target.format;
         rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;

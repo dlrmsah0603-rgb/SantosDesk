@@ -27,6 +27,7 @@ constexpr UINT64 kIsPedUsingAnyScenario              = 0x57AB4A3080F85143ULL;
 constexpr UINT64 kGetRenderingCam                    = 0x5234F9F10919EABAULL;
 constexpr UINT64 kIsControlJustPressed               = 0x580417101DDB492FULL;
 constexpr UINT64 kGetTvChannel                       = 0xFC1E275A90D39995ULL;
+constexpr UINT64 kSetTvChannel                       = 0xBAABBB23EB6E484EULL;
 constexpr UINT64 kGetTvVolume                        = 0x2170813D3DD8661BULL;
 constexpr UINT64 kSetTvVolume                        = 0x2982BF73F66E9DDCULL;
 constexpr UINT64 kIsNamedRenderTargetRegistered      = 0x78DCDC15C9F116B4ULL;
@@ -35,7 +36,22 @@ constexpr UINT64 kSetTextRenderId                    = 0x5F15302936E07111ULL;
 constexpr UINT64 kDrawRect                           = 0x3A618A217E5154F0ULL;
 constexpr UINT64 kBeginTextCommandDisplayHelp        = 0x8509B634FBE7DA11ULL;
 constexpr UINT64 kAddTextComponentSubstringPlayerName= 0x6C188BE134E074AAULL;
+constexpr UINT64 kGetCamCoord                        = 0xBAC038F7459AE5AEULL;
+constexpr UINT64 kGetCamRot                          = 0x7D304C1C955E3E12ULL;
+constexpr UINT64 kGetCamFov                          = 0xC3330A45CCCDB26AULL;
+constexpr UINT64 kGetGameplayCamCoord                = 0x14D6F5678D8F1B37ULL;
+constexpr UINT64 kGetGameplayCamRot                  = 0x837765A25378F0BBULL;
+constexpr UINT64 kGetGameplayCamFov                  = 0x65019750A0324133ULL;
+constexpr UINT64 kCreateCam                          = 0xC3981DCE61D9E13FULL;
+constexpr UINT64 kSetCamCoord                        = 0x4D41783FB745E42EULL;
+constexpr UINT64 kSetCamRot                          = 0x85973643155D0B07ULL;
+constexpr UINT64 kSetCamFov                          = 0xB13C14F66A00D047ULL;
+constexpr UINT64 kRenderScriptCams                   = 0x07E5B515DB0636FCULL;
+constexpr UINT64 kDestroyCam                         = 0x865908C81A2C22E9ULL;
+constexpr UINT64 kSetControlValueNextFrame           = 0xE8A25867FBA3B05EULL;
 constexpr UINT64 kEndTextCommandDisplayHelp          = 0x238FFE5C7B0498A6ULL;
+constexpr UINT64 kHideHelpTextThisFrame              = 0xD46923FC481CA285ULL;
+constexpr UINT64 kSetEntityVisible                   = 0xEA1C610A04DB6BBBULL;
 constexpr UINT64 kSetReducePedModelBudget            = 0x77B5F9A36BF96710ULL;
 constexpr UINT64 kSetReduceVehicleModelBudget        = 0x80C527893080CCF3ULL;
 constexpr UINT64 kSetPedDensityMultiplierThisFrame   = 0x95E3D6257B166CF2ULL;
@@ -122,7 +138,6 @@ R InvokeNative(void(*initFn)(UINT64),
 
 constexpr float    kMutedTvVolumeDb  = -36.0f;
 constexpr uint64_t kPrewarmHoldMs    = 1500;
-constexpr int      kControlContext   = 51; // INPUT_CONTEXT (E)
 
 } // namespace
 
@@ -181,7 +196,7 @@ bool ScriptHookBridge::IsOnPcChannel() const noexcept {
     if (!loaded_.load()) {
         return false;
     }
-    return hdmiPcSelected_.load();
+    return hdmiPcSelected_.load() || seatedWatchingTv_.load();
 }
 
 void ScriptHookBridge::SetSessionState(SessionState state) {
@@ -230,15 +245,84 @@ void ScriptHookBridge::ScriptMain() {
         self.TickScript();
         self.fnScriptWait_(0);
     }
+    self.ReleaseLockedCamera();
+    self.RestoreTvChannelIfPaused();
     self.RestoreTvVolumeIfMuted();
     self.ApplyStreamingBudgetIfChanged(false);
     SANTOS_LOG_INFO("[SHV] ScriptMain fiber stopped.");
+}
+
+void ScriptHookBridge::AcquireLockedCamera() {
+    if (lockedCamHandle_ != 0 || !fnNativeInit_ || !fnNativePush64_ || !fnNativeCall_) {
+        return;
+    }
+    const int activeCam = InvokeNative<int>(
+        fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetRenderingCam);
+    const bool useScriptCam = (activeCam != -1);
+
+    const NativeVector3 pos = useScriptCam
+        ? InvokeNative<NativeVector3>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetCamCoord, activeCam)
+        : InvokeNative<NativeVector3>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetGameplayCamCoord);
+    const NativeVector3 rot = useScriptCam
+        ? InvokeNative<NativeVector3>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetCamRot, activeCam, 2)
+        : InvokeNative<NativeVector3>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetGameplayCamRot, 2);
+    const float fov = useScriptCam
+        ? InvokeNative<float>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetCamFov, activeCam)
+        : InvokeNative<float>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetGameplayCamFov);
+
+    const int cam = InvokeNative<int>(
+        fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kCreateCam, "DEFAULT_SCRIPTED_CAMERA", true);
+    if (cam != 0) {
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                           natives::kSetCamCoord, cam, pos.x, pos.y, pos.z);
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                           natives::kSetCamRot, cam, rot.x, rot.y, rot.z, 2);
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                           natives::kSetCamFov, cam, fov > 10.0f ? fov : 50.0f);
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                           natives::kRenderScriptCams, true, false, 0, true, false);
+        lockedCamHandle_ = cam;
+        SANTOS_LOG_INFO("[SHV] Locked TV camera (cam=%d, src=%s(%d), fov=%.1f, pos=(%.1f, %.1f, %.1f))",
+                        cam, useScriptCam ? "script" : "gameplay", activeCam, fov, pos.x, pos.y, pos.z);
+    }
+}
+
+void ScriptHookBridge::ReleaseLockedCamera() {
+    if (pedHiddenByUs_ && fnNativeInit_ && fnNativePush64_ && fnNativeCall_) {
+        const int targetPed = hiddenPedHandle_ != 0
+            ? hiddenPedHandle_
+            : InvokeNative<int>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kPlayerPedId);
+        if (targetPed != 0) {
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kSetEntityVisible, targetPed, true, false);
+        }
+        pedHiddenByUs_ = false;
+        hiddenPedHandle_ = 0;
+        SANTOS_LOG_INFO("[SHV] Restored player ped visibility (ped=%d)", targetPed);
+    }
+    if (lockedCamHandle_ == 0 || !fnNativeInit_ || !fnNativePush64_ || !fnNativeCall_) {
+        return;
+    }
+    InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                       natives::kRenderScriptCams, false, false, 0, true, false);
+    InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                       natives::kDestroyCam, lockedCamHandle_, false);
+    SANTOS_LOG_INFO("[SHV] Released locked TV camera (cam=%d)", lockedCamHandle_);
+    lockedCamHandle_ = 0;
 }
 
 void ScriptHookBridge::RestoreTvVolumeIfMuted() {
     if (tvMutedByUs_ && fnNativeInit_ && fnNativePush64_ && fnNativeCall_) {
         InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, savedTvVolume_);
         tvMutedByUs_ = false;
+    }
+}
+
+void ScriptHookBridge::RestoreTvChannelIfPaused() {
+    if (tvPausedByUs_ && fnNativeInit_ && fnNativePush64_ && fnNativeCall_) {
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvChannel, savedTvChannel_);
+        tvPausedByUs_ = false;
+        savedTvChannel_ = -1;
     }
 }
 
@@ -258,7 +342,7 @@ void ScriptHookBridge::ShowHelpText(const char* text) const {
     InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
                        natives::kAddTextComponentSubstringPlayerName, text);
     InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
-                       natives::kEndTextCommandDisplayHelp, 0, false, false, -1);
+                       natives::kEndTextCommandDisplayHelp, 0, false, false, 4500);
 }
 
 void ScriptHookBridge::TickScript() {
@@ -267,7 +351,9 @@ void ScriptHookBridge::TickScript() {
         fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kNetworkIsSessionStarted);
     onlineSession_.store(online);
     if (online) {
+        ReleaseLockedCamera();
         if (hdmiPcSelected_.exchange(false)) {
+            RestoreTvChannelIfPaused();
             RestoreTvVolumeIfMuted();
         }
         ApplyStreamingBudgetIfChanged(false);
@@ -294,10 +380,6 @@ void ScriptHookBridge::TickScript() {
     const bool controlOn = InvokeNative<bool>(
         fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kIsPlayerControlOn, playerId);
 
-    const bool isIndoors = (interior != 0);
-    const bool isTvOn    = (tvChannel != -1);
-    const bool isSeated  = isIndoors && isTvOn && (renderingCam != -1 || usingScenario || !controlOn);
-
     // 3. Query named render target "tvscreen"
     const bool tvReg = InvokeNative<bool>(
         fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kIsNamedRenderTargetRegistered, "tvscreen");
@@ -306,16 +388,78 @@ void ScriptHookBridge::TickScript() {
                             natives::kGetNamedRenderTargetRenderId, "tvscreen")
         : 0;
 
+    const bool isIndoors = (interior != 0);
+    const bool isTvOn    = (tvChannel != -1);
+    const bool isSeated  = isIndoors && isTvOn && (tvReg || renderingCam != -1 || usingScenario || !controlOn);
+    seatedWatchingTv_.store(isSeated);
+
     const bool bypass   = bypassRpCheck_.load();
     const auto curState = sessionState_.load();
 
-    // 4. Handle HDMI 2 / PC toggle (H key or inspector button)
+    // While a virtual PC session is active (BOOTING / ACTIVE_PC / SHUTTING_DOWN):
+    //   - lock the current gameplay/TV camera so turning off GTA's TV keeps our view fixed
+    //   - keep HDMI 2 / PC active, mute GTA TV audio, and stop GTA's TV broadcast from overwriting tvscreen
+    //   - hide GTA's built-in TV help text every frame
+    if (curState != SessionState::NoSignal) {
+        hdmiPcSelected_.store(true);
+        AcquireLockedCamera();
+        if (!tvMutedByUs_) {
+            savedTvVolume_ = InvokeNative<float>(
+                fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetTvVolume);
+            InvokeNative<void>(
+                fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvVolume, kMutedTvVolumeDb);
+            tvMutedByUs_ = true;
+            SANTOS_LOG_INFO("[SHV] Muted GTA TV audio for virtual desktop session");
+        }
+        if (tvChannel != -1) {
+            if (!tvPausedByUs_) {
+                savedTvChannel_ = tvChannel;
+                tvPausedByUs_ = true;
+                SANTOS_LOG_INFO("[SHV] Paused GTA TV broadcast (saved ch=%d) for virtual desktop FBO", savedTvChannel_);
+            }
+            // Send a single simulated E (INPUT_CONTEXT = 51) to cleanly turn off GTA's native TV script
+            // (our scripted camera keeps the view locked on the TV mesh).
+            if (!tvPowerOffSent_) {
+                InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                                   natives::kSetControlValueNextFrame, 0, 51, 1.0f);
+                tvPowerOffSent_ = true;
+                SANTOS_LOG_INFO("[SHV] Sent single E pulse to turn off GTA native TV script");
+            }
+            // Re-assert channel -1 every frame while script exits.
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kSetTvChannel, -1);
+        }
+        InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kHideHelpTextThisFrame);
+        // Hide the local player ped while the scripted TV camera is locked
+        // (GTA's native TV script hides the ped in zoomed view, then restores it when stopped).
+        if (lockedCamHandle_ != 0 && ped != 0) {
+            if (!pedHiddenByUs_ || hiddenPedHandle_ != ped) {
+                pedHiddenByUs_ = true;
+                hiddenPedHandle_ = ped;
+                SANTOS_LOG_INFO("[SHV] Hiding player ped while TV camera is locked (ped=%d)", ped);
+            }
+            InvokeNative<void>(fnNativeInit_, fnNativePush64_, fnNativeCall_,
+                               natives::kSetEntityVisible, ped, false, false);
+        }
+    } else {
+        tvPowerOffSent_ = false;
+        if (lockedCamHandle_ != 0) {
+            ReleaseLockedCamera();
+        }
+        if (tvPausedByUs_) {
+            RestoreTvChannelIfPaused();
+            RestoreTvVolumeIfMuted();
+            hdmiPcSelected_.store(false);
+            SANTOS_LOG_INFO("[SHV] Restored GTA TV broadcast channel and audio");
+        }
+    }
+
+    // 4. Optional manual HDMI 2 / PC toggle (H key or inspector button)
     const bool hNow = (GetAsyncKeyState('H') & 0x8000) != 0;
     const bool hEdge = hNow && !hKeyPrev_;
     hKeyPrev_ = hNow;
 
     const bool toggleRequested = pendingToggleHdmi_.exchange(false) ||
-        (hEdge && curState != SessionState::ActivePc && (isSeated || bypass));
+        (hEdge && curState == SessionState::NoSignal && (isSeated || bypass));
 
     if (toggleRequested) {
         const bool next = !hdmiPcSelected_.load();
@@ -330,37 +474,41 @@ void ScriptHookBridge::TickScript() {
             }
             SANTOS_LOG_INFO("[SHV] Switched TV to HDMI 2 / PC (muted GTA TV audio)");
         } else {
+            RestoreTvChannelIfPaused();
             RestoreTvVolumeIfMuted();
             SANTOS_LOG_INFO("[SHV] Switched TV back from HDMI 2 / PC");
         }
     }
 
-    // 5. Standing up / turning off TV leaves HDMI 2 / PC automatically
-    if (!isSeated && !bypass && hdmiPcSelected_.load()) {
+    // 5. Standing up / turning off TV leaves HDMI 2 / PC automatically (only when idle in NO_SIGNAL)
+    if (curState == SessionState::NoSignal && !isSeated && !bypass && hdmiPcSelected_.load()) {
         hdmiPcSelected_.store(false);
+        RestoreTvChannelIfPaused();
         RestoreTvVolumeIfMuted();
         SANTOS_LOG_INFO("[SHV] Left TV seating state; reset HDMI 2 / PC");
     }
 
-    const bool onPcChannel = bypass || hdmiPcSelected_.load();
+    const bool onPcChannel = bypass || hdmiPcSelected_.load() || isSeated;
 
-    // 6. Native prompts and E trigger while in NO_SIGNAL
-    const bool eNow = (GetAsyncKeyState('E') & 0x8000) != 0;
-    const bool eEdge = eNow && !eKeyPrev_;
-    eKeyPrev_ = eNow;
-
+    // 6. Quiet single-shot help prompt in NO_SIGNAL (only on state transition, never spamming beep)
+    int helpMode = 0;
     if (curState == SessionState::NoSignal) {
-        if (isSeated && !hdmiPcSelected_.load() && !bypass) {
-            ShowHelpText("Press ~INPUT_VEH_HEADLIGHT~ (H) to switch TV to HDMI 2 / PC");
-        } else if (onPcChannel) {
-            ShowHelpText("HDMI 2 / PC - Press ~INPUT_CONTEXT~ (E) or [F8] to turn on Virtual PC  |  [H] Back to TV");
-            const bool ctrlPressed = InvokeNative<bool>(
-                fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kIsControlJustPressed, 0, kControlContext);
-            if (ctrlPressed || eEdge) {
-                pendingPowerOn_.store(true);
-            }
+        if (hdmiPcSelected_.load()) {
+            helpMode = 2;
+        } else if (isSeated) {
+            helpMode = 1;
         }
     }
+    if (helpMode != 0 && helpMode != lastHelpMode_) {
+        if (helpMode == 1) {
+            ShowHelpText("Press [F8] for Virtual PC");
+        } else {
+            ShowHelpText("HDMI 2 / PC - Press [F8] to boot Virtual PC");
+        }
+        lastHelpTickMs_ = GetTickCount64();
+    }
+    lastHelpMode_ = helpMode;
+    (void)onPcChannel;
 
     // 7. tvscreen marker & broadcast blanking pass
     uint64_t tvDrawTick = 0;

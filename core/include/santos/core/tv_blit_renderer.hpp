@@ -65,8 +65,10 @@ private:
     DXGI_FORMAT                                  psoFormat_ = DXGI_FORMAT_UNKNOWN;
 
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srvHeap_; // slot 0: source, slot 1: cursor
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_; // fallback RTV for external FBOs
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_; // rotating fallback RTVs for multi-target FBOs
     UINT                                         srvIncSize_ = 0;
+    UINT                                         rtvIncSize_ = 0;
+    UINT                                         rtvSlot_    = 0;
 
     // Dummy 1x1 transparent fallback texture (keeps SRV slots always valid)
     Microsoft::WRL::ComPtr<ID3D12Resource> dummyTex_;

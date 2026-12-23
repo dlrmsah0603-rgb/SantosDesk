@@ -32,6 +32,7 @@ public:
     bool IsCapturingInput() const noexcept { return capturingInput_.load(); }
     void MaintainClipCursor();
     void ForceReleaseCursor();
+    void RestoreGameFocus();
 
     // Must be called periodically from main loop to poll Ctrl+Alt+F8 hotkey.
     void PollHotkeys();
@@ -39,6 +40,9 @@ public:
 private:
     static LRESULT CALLBACK SubclassWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static DWORD WINAPI HookedXInputGetState(DWORD dwUserIndex, void* pState);
+    static BOOL  WINAPI HookedSetCursorPos(int x, int y);
+    static BOOL  WINAPI HookedSetPhysicalCursorPos(int x, int y);
+    static BOOL  WINAPI HookedClipCursor(const RECT* lpRect);
 
     void HandleGamepadCombo(WORD buttons);
 
@@ -49,6 +53,9 @@ private:
     std::atomic<bool> clipCursorApplied_{false};
     RECT              activeClipRect_{};
     std::atomic<bool> xinputHooked_{false};
+    std::atomic<bool> setCursorPosHooked_{false};
+    std::atomic<bool> setPhysicalCursorPosHooked_{false};
+    std::atomic<bool> clipCursorHooked_{false};
     bool              emergencyDownPrev_ = false;
 
     bool      comboHeld_      = false;

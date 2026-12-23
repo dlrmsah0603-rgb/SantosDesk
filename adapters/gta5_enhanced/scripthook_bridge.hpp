@@ -60,6 +60,9 @@ private:
     void TickScript();
 
     void RestoreTvVolumeIfMuted();
+    void RestoreTvChannelIfPaused();
+    void AcquireLockedCamera();
+    void ReleaseLockedCamera();
     void ApplyStreamingBudgetIfChanged(bool reduce);
     void ShowHelpText(const char* text) const;
 
@@ -83,6 +86,7 @@ private:
 
     std::atomic<bool> onlineSession_{false};
     std::atomic<bool> bypassRpCheck_{false};
+    std::atomic<bool> seatedWatchingTv_{false};
     std::atomic<bool> hdmiPcSelected_{false};
     std::atomic<bool> pendingToggleHdmi_{false};
     std::atomic<bool> pendingPowerOn_{false};
@@ -94,9 +98,16 @@ private:
 
     // Script-thread-only state
     bool     hKeyPrev_           = false;
-    bool     eKeyPrev_           = false;
     bool     tvMutedByUs_        = false;
     float    savedTvVolume_      = 0.0f;
+    bool     tvPausedByUs_       = false;
+    int      savedTvChannel_     = -1;
+    bool     tvPowerOffSent_     = false;
+    int      lockedCamHandle_    = 0;
+    bool     pedHiddenByUs_      = false;
+    int      hiddenPedHandle_    = 0;
+    int      lastHelpMode_       = 0;
+    uint64_t lastHelpTickMs_     = 0;
     bool     budgetReducedByUs_  = false;
     bool     prewarmActive_      = false;
     uint64_t prewarmStartTickMs_ = 0;

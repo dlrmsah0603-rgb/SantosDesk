@@ -19,6 +19,15 @@ constexpr uint64_t kLockedMaxAgeFrames   = 30;
 constexpr uint64_t kAutoMaxAgeFrames     = 10;
 constexpr int      kAutoScoreThreshold   = 400;
 
+bool IsLikelyTvTarget(uint32_t w, uint32_t h, DXGI_FORMAT fmt) noexcept {
+    const bool isSize = (w == 512 && (h == 256 || h == 512));
+    const bool isFmt  = (fmt == DXGI_FORMAT_R8G8B8A8_UNORM ||
+                         fmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                         fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                         fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    return isSize && isFmt;
+}
+
 } // namespace
 
 Dx12RtTracker::ScopedInternalRtvGuard::ScopedInternalRtvGuard() {
@@ -210,10 +219,9 @@ void Dx12RtTracker::OnEndFrame(bool tvScreenHintActive) {
 
     for (auto it = trackedMap_.begin(); it != trackedMap_.end();) {
         auto& e = it->second;
-        if (currentFrame_ > e.lastSeenFrame && (currentFrame_ - e.lastSeenFrame) > kPruneAgeFrames) {
-            if (lockedResource_ == e.resource) {
-                lockedResource_ = nullptr;
-            }
+        const bool keepAlive = (e.resource == lockedResource_) ||
+                               IsLikelyTvTarget(e.width, e.height, e.format);
+        if (!keepAlive && currentFrame_ > e.lastSeenFrame && (currentFrame_ - e.lastSeenFrame) > kPruneAgeFrames) {
             it = trackedMap_.erase(it);
             continue;
         }
@@ -229,10 +237,11 @@ void Dx12RtTracker::OnEndFrame(bool tvScreenHintActive) {
             score += 1000;
         }
 
-        // Classic GTA V tvscreen & common offscreen TV render target sizes
-        if ((e.width == 512 && e.height == 256) ||
-            (e.width == 512 && e.height == 512) ||
-            (e.width == 1024 && e.height == 512)) {
+        // Classic GTA V tvscreen (prefer 512x256 BGRA8 over 512x512)
+        if (e.width == 512 && e.height == 256) {
+            score += (e.format == DXGI_FORMAT_B8G8R8A8_UNORM || e.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ? 450 : 350;
+        } else if ((e.width == 512 && e.height == 512) ||
+                   (e.width == 1024 && e.height == 512)) {
             score += 300;
         } else if ((e.width == 640 && e.height == 360) ||
                    (e.width == 1280 && e.height == 720) ||
@@ -320,6 +329,87 @@ bool Dx12RtTracker::ResolveActiveTvTarget(TvRenderTargetDesc& outDesc) const {
     return true;
 }
 
+std::vector<TvRenderTargetDesc> Dx12RtTracker::ResolveMatchingTvTargets(bool includeAll512Candidates) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<TvRenderTargetDesc> results;
+
+    auto pushDesc = [&](const TrackedRenderTarget& e) {
+        TvRenderTargetDesc d{};
+        d.resource      = e.resource;
+        d.rtvHandle.ptr = 0;
+        d.currentState  = e.lastState;
+        d.width         = e.width;
+        d.height        = e.height;
+        d.format        = e.format;
+        results.push_back(d);
+    };
+
+    if (includeAll512Candidates) {
+        // Keep rendering to all known 512x256/512 color targets even after GTA stops
+        // binding the TV FBO when the native TV script exits (otherwise it freezes on boot).
+        for (const auto& [res, e] : trackedMap_) {
+            (void)res;
+            if (IsLikelyTvTarget(e.width, e.height, e.format)) {
+                pushDesc(e);
+            }
+        }
+        return results;
+    }
+
+    // Match all known ring-buffer siblings of the manually locked target or saved profile.
+    bool     hasSpec   = false;
+    uint32_t specW     = 0;
+    uint32_t specH     = 0;
+    DXGI_FORMAT specFmt = DXGI_FORMAT_UNKNOWN;
+
+    if (lockedResource_) {
+        auto it = trackedMap_.find(lockedResource_);
+        if (it != trackedMap_.end()) {
+            hasSpec = true;
+            specW   = it->second.width;
+            specH   = it->second.height;
+            specFmt = it->second.format;
+        }
+    } else if (savedProfile_.valid) {
+        hasSpec = true;
+        specW   = savedProfile_.width;
+        specH   = savedProfile_.height;
+        specFmt = savedProfile_.format;
+    }
+
+    if (hasSpec) {
+        for (const auto& [res, e] : trackedMap_) {
+            (void)res;
+            if (e.width == specW && e.height == specH && e.format == specFmt) {
+                pushDesc(e);
+            }
+        }
+        if (!results.empty()) {
+            return results;
+        }
+    }
+
+    // Fallback: pick all ring-buffer siblings matching the highest-scoring candidate (e.g. 512x256 BGRA8).
+    const TrackedRenderTarget* best = nullptr;
+    int bestScore = kAutoScoreThreshold - 1;
+    for (const auto& [res, e] : trackedMap_) {
+        (void)res;
+        if (e.autoScore > bestScore) {
+            bestScore = e.autoScore;
+            best = &e;
+        }
+    }
+    if (best) {
+        for (const auto& [res, e] : trackedMap_) {
+            (void)res;
+            if (e.width == best->width && e.height == best->height && e.format == best->format) {
+                pushDesc(e);
+            }
+        }
+    }
+    return results;
+}
+
 std::vector<TrackedRenderTarget> Dx12RtTracker::SnapshotCandidates() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<TrackedRenderTarget> list;
@@ -341,6 +431,20 @@ std::vector<TrackedRenderTarget> Dx12RtTracker::SnapshotCandidates() const {
 void Dx12RtTracker::LockResource(ID3D12Resource* resource) {
     std::lock_guard<std::mutex> lock(mutex_);
     lockedResource_ = resource;
+    if (resource) {
+        auto it = trackedMap_.find(resource);
+        if (it != trackedMap_.end()) {
+            SANTOS_LOG_INFO("[RTTracker] Manually locked RT %p (%ux%u fmt=%s state=%s binds=%u)",
+                            static_cast<void*>(resource),
+                            it->second.width, it->second.height,
+                            FormatToShortName(it->second.format),
+                            ResourceStateToShortName(it->second.lastState),
+                            it->second.bindsLastFrame);
+        } else {
+            SANTOS_LOG_INFO("[RTTracker] Manually locked RT %p (not in trackedMap)",
+                            static_cast<void*>(resource));
+        }
+    }
 }
 
 void Dx12RtTracker::Unlock() {

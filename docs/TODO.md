@@ -1,6 +1,6 @@
 # SantosDesk TODO
 
-마지막 갱신: 2026-12-21
+마지막 갱신: 2026-12-23
 
 ## 완료 (Phase 1 & 데몬/TestHost 안정화)
 - [x] 3계층 모듈러 아키텍처 스캐폴딩 (`shared/`, `daemon/`, `core/`, `testhost/`, `adapters/gta5_enhanced/`)
@@ -39,9 +39,15 @@
   - `Dx12RtTracker`: `CreateRenderTargetView`, `OMSetRenderTargets`, `ResourceBarrier`, `ResizeBuffers` 추적 및 `gta5e_tv_profile.json` 자동 매칭/저장
   - `Dx12Inspector` (`F9`, 기본 숨김): 실시간 후보 RT 테이블, `Lock`/`Save`, `Bypass RP Check (Debug)`, `Probe tvscreen`
   - 배포/점검 스크립트 추가: [scripts/deploy_gta5e.ps1](../scripts/deploy_gta5e.ps1)
-- [ ] **실제 《GTA V 인핸스드》(`1.0.1158.16`, `-nobattleye`) 인게임 통합 테스트**
-  - `C:\Program Files\Epic Games\GTAVEnhanced`에 `ScriptHookV.dll` + `dinput8.dll` 설치 후 `scripts/deploy_gta5e.ps1` 실행
-  - `F9` 인스펙터로 실내 TV FBO(`tvscreen`) 확정·프로필 저장, `H` → `E`/`F8` → `ACTIVE_PC` → `Ctrl+Alt+F8` / 패드 2단계 콤보 검증
+- [ ] **실제 《GTA V 인핸스드》(`1.0.1158.16`, `-nobattleye`) 인게임 통합 테스트 및 후속 수정**
+  - [x] `C:\Program Files\Epic Games\GTAVEnhanced`에 `ScriptHookV.dll` + `dinput8.dll` + `xinput1_4.dll` 설치 및 `scripts/deploy_gta5e.ps1` 배포
+  - [x] 인게임 3D TV 가상 모니터 출력 확인 (`512x256 BGRA8`, 16슬롯 회전 RTV 힙, `Dx12RtTracker` TV 후보 보존, `Probe ALL 512x256/512`)
+  - [x] `F8` 원버튼 전환, `HIDE_HELP_TEXT_THIS_FRAME` 기본 안내문구 숨김, TV 카메라 고정 및 `SET_ENTITY_VISIBLE(ped, false, false)` 캐릭터 숨김 확인
+  - [ ] 마우스 좌측 고정 문제 해결 (미해결)
+  - [ ] TV 화면 내 글씨 가독성 개선 (글씨를 알아볼 수 없음)
+  - [ ] 일부 창/게임이 가상 모니터가 아닌 메인 모니터 위에 나타나는 문제
+  - [ ] 구동 중 화면에 하얀 점이 나타나는 문제
+  - [ ] `F9` 인스펙터로 실내 TV FBO(`tvscreen`) 확정·프로필 저장 및 `Alt+Tab` 후 종료 시 포커스 복귀 최종 확인
 
 ---
 

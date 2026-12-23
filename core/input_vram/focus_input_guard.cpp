@@ -10,10 +10,27 @@ namespace santos::core {
 
 namespace {
 
-using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+using XInputGetStateFn       = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+using SetCursorPosFn         = BOOL(WINAPI*)(int, int);
+using SetPhysicalCursorPosFn = BOOL(WINAPI*)(int, int);
+using ClipCursorFn           = BOOL(WINAPI*)(const RECT*);
 
-FocusAndInputGuard* gActiveGuard = nullptr;
-XInputGetStateFn    gOrigXInputGetState = nullptr;
+FocusAndInputGuard*    gActiveGuard               = nullptr;
+XInputGetStateFn       gOrigXInputGetState        = nullptr;
+SetCursorPosFn         gOrigSetCursorPos          = nullptr;
+void*                  gSetCursorPosTarget        = nullptr;
+SetPhysicalCursorPosFn gOrigSetPhysicalCursorPos  = nullptr;
+void*                  gSetPhysicalCursorPosTarget= nullptr;
+ClipCursorFn           gOrigClipCursor            = nullptr;
+void*                  gClipCursorTarget          = nullptr;
+
+std::atomic<bool> gLoggedBlockSetCursorPos{false};
+std::atomic<bool> gLoggedBlockSetPhysicalCursorPos{false};
+std::atomic<bool> gLoggedBlockClipCursor{false};
+
+bool RectsEqual(const RECT& a, const RECT& b) noexcept {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
 
 // Helper to avoid calling non-initialized MinHook multiple times across modules
 bool EnsureMinHookInit() {
@@ -73,6 +90,41 @@ bool FocusAndInputGuard::Install(HWND gameWindow,
                 }
             }
         }
+
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32) {
+            void* proc = reinterpret_cast<void*>(GetProcAddress(user32, "SetCursorPos"));
+            if (proc && MH_CreateHook(proc, reinterpret_cast<void*>(&FocusAndInputGuard::HookedSetCursorPos),
+                                      reinterpret_cast<void**>(&gOrigSetCursorPos)) == MH_OK) {
+                if (MH_EnableHook(proc) == MH_OK) {
+                    gSetCursorPosTarget = proc;
+                    setCursorPosHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked user32!SetCursorPos");
+                }
+            }
+
+            void* physProc = reinterpret_cast<void*>(GetProcAddress(user32, "SetPhysicalCursorPos"));
+            if (physProc && MH_CreateHook(physProc,
+                                          reinterpret_cast<void*>(&FocusAndInputGuard::HookedSetPhysicalCursorPos),
+                                          reinterpret_cast<void**>(&gOrigSetPhysicalCursorPos)) == MH_OK) {
+                if (MH_EnableHook(physProc) == MH_OK) {
+                    gSetPhysicalCursorPosTarget = physProc;
+                    setPhysicalCursorPosHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked user32!SetPhysicalCursorPos");
+                }
+            }
+
+            void* clipProc = reinterpret_cast<void*>(GetProcAddress(user32, "ClipCursor"));
+            if (clipProc && MH_CreateHook(clipProc,
+                                          reinterpret_cast<void*>(&FocusAndInputGuard::HookedClipCursor),
+                                          reinterpret_cast<void**>(&gOrigClipCursor)) == MH_OK) {
+                if (MH_EnableHook(clipProc) == MH_OK) {
+                    gClipCursorTarget = clipProc;
+                    clipCursorHooked_.store(true);
+                    SANTOS_LOG_INFO("[InputGuard] Hooked user32!ClipCursor");
+                }
+            }
+        }
     }
 
     installed_.store(true);
@@ -97,6 +149,27 @@ void FocusAndInputGuard::Uninstall() {
         gOrigXInputGetState = nullptr;
     }
 
+    if (setCursorPosHooked_.exchange(false) && gSetCursorPosTarget) {
+        MH_DisableHook(gSetCursorPosTarget);
+        MH_RemoveHook(gSetCursorPosTarget);
+        gSetCursorPosTarget = nullptr;
+        gOrigSetCursorPos = nullptr;
+    }
+
+    if (setPhysicalCursorPosHooked_.exchange(false) && gSetPhysicalCursorPosTarget) {
+        MH_DisableHook(gSetPhysicalCursorPosTarget);
+        MH_RemoveHook(gSetPhysicalCursorPosTarget);
+        gSetPhysicalCursorPosTarget = nullptr;
+        gOrigSetPhysicalCursorPos = nullptr;
+    }
+
+    if (clipCursorHooked_.exchange(false) && gClipCursorTarget) {
+        MH_DisableHook(gClipCursorTarget);
+        MH_RemoveHook(gClipCursorTarget);
+        gClipCursorTarget = nullptr;
+        gOrigClipCursor = nullptr;
+    }
+
     if (gameWindow_ && originalWndProc_ && IsWindow(gameWindow_)) {
         SetWindowLongPtrW(gameWindow_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalWndProc_));
     }
@@ -118,9 +191,40 @@ void FocusAndInputGuard::SetActivePcCapture(bool captureEnabled,
     activeClipRect_ = doClip ? clipRect : RECT{};
     clipCursorApplied_.store(doClip);
     if (doClip) {
-        ClipCursor(&activeClipRect_);
+        gLoggedBlockSetCursorPos.store(false);
+        gLoggedBlockSetPhysicalCursorPos.store(false);
+        gLoggedBlockClipCursor.store(false);
+
+        POINT curPt{};
+        if (GetCursorPos(&curPt)) {
+            const bool inside =
+                curPt.x >= activeClipRect_.left && curPt.x < activeClipRect_.right &&
+                curPt.y >= activeClipRect_.top  && curPt.y < activeClipRect_.bottom;
+            if (!inside) {
+                const int cx = (activeClipRect_.left + activeClipRect_.right) / 2;
+                const int cy = (activeClipRect_.top + activeClipRect_.bottom) / 2;
+                if (gOrigSetCursorPos) {
+                    gOrigSetCursorPos(cx, cy);
+                } else {
+                    SetCursorPos(cx, cy);
+                }
+            }
+            SANTOS_LOG_INFO("[InputGuard] ActivePC clip=(%ld,%ld)-(%ld,%ld) cursor_was=(%ld,%ld)",
+                            activeClipRect_.left, activeClipRect_.top,
+                            activeClipRect_.right, activeClipRect_.bottom,
+                            curPt.x, curPt.y);
+        }
+        if (gOrigClipCursor) {
+            gOrigClipCursor(&activeClipRect_);
+        } else {
+            ClipCursor(&activeClipRect_);
+        }
     } else {
-        ClipCursor(nullptr);
+        if (gOrigClipCursor) {
+            gOrigClipCursor(nullptr);
+        } else {
+            ClipCursor(nullptr);
+        }
     }
 }
 
@@ -133,12 +237,12 @@ void FocusAndInputGuard::MaintainClipCursor() {
         return;
     }
     RECT currentClip{};
-    if (!GetClipCursor(&currentClip) ||
-        currentClip.left != activeClipRect_.left ||
-        currentClip.top != activeClipRect_.top ||
-        currentClip.right != activeClipRect_.right ||
-        currentClip.bottom != activeClipRect_.bottom) {
-        ClipCursor(&activeClipRect_);
+    if (!GetClipCursor(&currentClip) || !RectsEqual(currentClip, activeClipRect_)) {
+        if (gOrigClipCursor) {
+            gOrigClipCursor(&activeClipRect_);
+        } else {
+            ClipCursor(&activeClipRect_);
+        }
     }
 }
 
@@ -146,7 +250,34 @@ void FocusAndInputGuard::ForceReleaseCursor() {
     capturingInput_.store(false);
     clipCursorApplied_.store(false);
     activeClipRect_ = {};
-    ClipCursor(nullptr);
+    if (gOrigClipCursor) {
+        gOrigClipCursor(nullptr);
+    } else {
+        ClipCursor(nullptr);
+    }
+}
+
+void FocusAndInputGuard::RestoreGameFocus() {
+    if (!gameWindow_ || !IsWindow(gameWindow_)) {
+        return;
+    }
+    if (IsIconic(gameWindow_)) {
+        ShowWindow(gameWindow_, SW_RESTORE);
+    }
+
+    const HWND fg = GetForegroundWindow();
+    if (fg == gameWindow_) {
+        return;
+    }
+
+    const DWORD curTid = GetCurrentThreadId();
+    const DWORD fgTid  = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+    const bool attached = (fgTid != 0 && fgTid != curTid) && AttachThreadInput(curTid, fgTid, TRUE);
+    BringWindowToTop(gameWindow_);
+    SetForegroundWindow(gameWindow_);
+    if (attached) {
+        AttachThreadInput(curTid, fgTid, FALSE);
+    }
 }
 
 void FocusAndInputGuard::PollHotkeys() {
@@ -221,6 +352,8 @@ LRESULT CALLBACK FocusAndInputGuard::SubclassWndProc(HWND hwnd, UINT msg, WPARAM
             case WM_ACTIVATE:
                 if (LOWORD(wParam) == WA_INACTIVE) return 0;
                 break;
+            case WM_INPUT:
+            case WM_MOUSEMOVE:
             case WM_KEYDOWN:
             case WM_KEYUP:
             case WM_CHAR:
@@ -259,6 +392,55 @@ DWORD WINAPI FocusAndInputGuard::HookedXInputGetState(DWORD dwUserIndex, void* p
         std::memset(&xstate->Gamepad, 0, sizeof(XINPUT_GAMEPAD));
     }
     return res;
+}
+
+BOOL WINAPI FocusAndInputGuard::HookedSetCursorPos(int x, int y) {
+    FocusAndInputGuard* self = gActiveGuard;
+    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        if (!gLoggedBlockSetCursorPos.exchange(true)) {
+            SANTOS_LOG_INFO("[InputGuard] Blocked game SetCursorPos(%d, %d)", x, y);
+        }
+        return TRUE;
+    }
+    if (!gOrigSetCursorPos) {
+        return FALSE;
+    }
+    return gOrigSetCursorPos(x, y);
+}
+
+BOOL WINAPI FocusAndInputGuard::HookedSetPhysicalCursorPos(int x, int y) {
+    FocusAndInputGuard* self = gActiveGuard;
+    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        if (!gLoggedBlockSetPhysicalCursorPos.exchange(true)) {
+            SANTOS_LOG_INFO("[InputGuard] Blocked game SetPhysicalCursorPos(%d, %d)", x, y);
+        }
+        return TRUE;
+    }
+    if (!gOrigSetPhysicalCursorPos) {
+        return FALSE;
+    }
+    return gOrigSetPhysicalCursorPos(x, y);
+}
+
+BOOL WINAPI FocusAndInputGuard::HookedClipCursor(const RECT* lpRect) {
+    FocusAndInputGuard* self = gActiveGuard;
+    if (self && self->capturingInput_.load() && self->clipCursorApplied_.load()) {
+        if (!lpRect || !RectsEqual(*lpRect, self->activeClipRect_)) {
+            if (!gLoggedBlockClipCursor.exchange(true)) {
+                if (lpRect) {
+                    SANTOS_LOG_INFO("[InputGuard] Blocked game ClipCursor(%ld,%ld)-(%ld,%ld)",
+                                    lpRect->left, lpRect->top, lpRect->right, lpRect->bottom);
+                } else {
+                    SANTOS_LOG_INFO("[InputGuard] Blocked game ClipCursor(nullptr)");
+                }
+            }
+            return TRUE;
+        }
+    }
+    if (!gOrigClipCursor) {
+        return FALSE;
+    }
+    return gOrigClipCursor(lpRect);
 }
 
 } // namespace santos::core

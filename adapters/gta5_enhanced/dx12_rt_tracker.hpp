@@ -65,6 +65,7 @@ public:
     void OnEndFrame(bool tvScreenHintActive);
 
     bool ResolveActiveTvTarget(TvRenderTargetDesc& outDesc) const;
+    std::vector<TvRenderTargetDesc> ResolveMatchingTvTargets(bool includeAll512Candidates) const;
     std::vector<TrackedRenderTarget> SnapshotCandidates() const;
 
     void LockResource(ID3D12Resource* resource);

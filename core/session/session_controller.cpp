@@ -169,8 +169,9 @@ void SessionController::RequestPowerOff() {
 
     TransitionTo(SessionState::ShuttingDown);
 
-    // Immediately restore open-world streaming & release cursor
+    // Immediately restore open-world streaming, release cursor, and bring game back to foreground
     inputGuard_.ForceReleaseCursor();
+    inputGuard_.RestoreGameFocus();
     if (gameAdapter_) {
         gameAdapter_->PrewarmWorldStreaming();
         gameAdapter_->ThrottleWorldStreaming(false);

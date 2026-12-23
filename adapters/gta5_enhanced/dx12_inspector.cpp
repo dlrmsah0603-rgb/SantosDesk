@@ -58,6 +58,11 @@ bool Dx12Inspector::Initialize(HWND gameWindow, ID3D12Device* device, IDXGISwapC
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    if (sd.BufferDesc.Width >= 2560) {
+        io.FontGlobalScale = 1.6f;
+    } else if (sd.BufferDesc.Width >= 1920) {
+        io.FontGlobalScale = 1.25f;
+    }
     ImGui::StyleColorsDark();
     ImGui::GetStyle().WindowRounding = 8.0f;
     ImGui::GetStyle().FrameRounding  = 5.0f;
@@ -206,8 +211,8 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
     const SavedTvProfile profile = tracker.GetSavedProfile();
     ID3D12Resource* lockedRes = tracker.GetLockedResource();
 
-    ImGui::SetNextWindowPos(ImVec2(24, 24), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(640, 460), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(80, 340), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(820, 560), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("SantosDesk GTA5E Inspector [F9]", nullptr)) {
         ImGui::Text("Session: %s  |  IPC: %s  |  ScriptHookV: %s",
                     ToString(state),
@@ -229,11 +234,11 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
         ImGui::Separator();
 
         bool bypass = rp.bypassRpCheck;
-        if (ImGui::Checkbox("Bypass RP Check (Debug)", &bypass)) {
+        if (ImGui::Checkbox("Bypass RP", &bypass)) {
             ScriptHookBridge::Instance().SetBypassRpCheck(bypass);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Toggle HDMI 2 / PC")) {
+        if (ImGui::Button("Toggle HDMI2")) {
             ScriptHookBridge::Instance().ToggleHdmiPcChannel();
         }
         ImGui::SameLine();
@@ -241,12 +246,18 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
             ScriptHookBridge::Instance().RequestProbeTvScreen();
         }
 
+        bool probeAll = probeAll512_.load();
+        if (ImGui::Checkbox("Probe ALL 512x256/512", &probeAll)) {
+            probeAll512_.store(probeAll);
+            SANTOS_LOG_INFO("[Inspector] Probe ALL 512x256/512 -> %d", probeAll ? 1 : 0);
+        }
+        ImGui::SameLine();
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("Power On Virtual PC [F8]")) {
+            if (ImGui::Button("Power On [F8]")) {
                 session.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("Power Off Virtual PC [F8]")) {
+            if (ImGui::Button("Power Off [F8]")) {
                 session.RequestPowerOff();
             }
         }
@@ -269,13 +280,28 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
                 tracker.Unlock();
             }
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Dump RTs to Log")) {
+            const auto dump = tracker.SnapshotCandidates();
+            SANTOS_LOG_INFO("[Inspector] === Dumping %zu candidate RTs ===", dump.size());
+            for (size_t i = 0; i < dump.size(); ++i) {
+                const auto& c = dump[i];
+                SANTOS_LOG_INFO("[Inspector]  [%02zu] %p  %ux%u  %-10s  %-9s  binds=%u  score=%d%s",
+                                i, static_cast<void*>(c.resource),
+                                c.width, c.height,
+                                Dx12RtTracker::FormatToShortName(c.format),
+                                Dx12RtTracker::ResourceStateToShortName(c.lastState),
+                                c.bindsLastFrame, c.autoScore,
+                                (c.resource == lockedRes) ? "  [LOCKED]" : "");
+            }
+        }
 
         ImGui::Separator();
         const auto candidates = tracker.SnapshotCandidates();
         if (ImGui::BeginTable("Candidates", 7,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit,
-                              ImVec2(0, 220))) {
+                              ImVec2(0, 320))) {
             ImGui::TableSetupColumn("Size");
             ImGui::TableSetupColumn("Format");
             ImGui::TableSetupColumn("State");
@@ -342,9 +368,9 @@ LRESULT CALLBACK Dx12Inspector::SubclassWndProc(HWND hwnd, UINT msg, WPARAM wPar
         }
         const ImGuiIO& io = ImGui::GetIO();
         const bool isMouseMsg =
-            (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST);
+            (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg == WM_INPUT);
         const bool isKeyMsg =
-            (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR) && (wParam != VK_F9);
+            (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_CHAR) && (wParam != VK_F9) && (wParam != VK_F8);
         if ((isMouseMsg && io.WantCaptureMouse) || (isKeyMsg && io.WantCaptureKeyboard)) {
             return 0;
         }
