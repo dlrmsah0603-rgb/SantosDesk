@@ -3,6 +3,7 @@
 /out/
 /bin/
 /lib/
+/release/
 CMakeUserPresets.json
 
 # CMake / FetchContent artifacts
