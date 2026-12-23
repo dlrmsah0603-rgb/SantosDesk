@@ -360,14 +360,14 @@ void SessionController::Tick(float deltaSec) {
     inputGuard_.PollHotkeys();
     inputGuard_.MaintainClipCursor();
 
-    // 2. Plain F8 -> toggle power; Alt+F8 (while ActivePc) -> enter free-roam (screen stays ON, return via E)
-    const bool ctrl  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool alt   = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-    const bool f8Raw = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
-    const bool f8    = !ctrl && !alt && f8Raw;
-    if (f8 && !f8DownPrev_.exchange(true)) {
+    // 2. Ctrl+F8 -> toggle power; Alt+F8 (while ActivePc) -> enter free-roam (screen stays ON, return via E)
+    const bool ctrl   = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool alt    = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool f8Raw  = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+    const bool ctrlF8 = ctrl && !alt && f8Raw;
+    if (ctrlF8 && !f8DownPrev_.exchange(true)) {
         TogglePower();
-    } else if (!f8) {
+    } else if (!ctrlF8) {
         f8DownPrev_.store(false);
     }
 

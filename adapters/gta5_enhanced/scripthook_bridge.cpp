@@ -455,7 +455,7 @@ void ScriptHookBridge::TickScript() {
 
     // 4. Manual HDMI 2 / PC standby & TV toggle control in NO_SIGNAL:
     //    - Watching GTA TV + H -> enter HDMI 2 / PC standby screen (turns off GTA TV, locks view)
-    //    - In standby + F8     -> boot My PC (handled by SessionController::TogglePower)
+    //    - In standby + Ctrl+F8 -> boot My PC (handled by SessionController::TogglePower)
     //    - In standby + H      -> return to live GTA TV (releases camera & re-triggers native TV)
     //    - In standby + E      -> turn TV completely off (pure black) & return to free-roam
     const bool hNow = (GetAsyncKeyState('H') & 0x8000) != 0;
@@ -711,10 +711,10 @@ void ScriptHookBridge::TickScript() {
         if (helpMode == 1) {
             ShowHelpText("~g~[H]~s~ 내 PC 대기화면");
         } else if (helpMode == 2) {
-            ShowHelpText("HDMI 2 / 내 PC 대기화면~n~~g~[F8]~s~ 켜기  ~b~[H]~s~ TV  ~r~[E]~s~ 끄기");
+            ShowHelpText("HDMI 2 / 내 PC 대기화면~n~~g~[Ctrl+F8]~s~ 켜기  ~b~[H]~s~ TV  ~r~[E]~s~ 끄기");
         } else if (helpMode == 3) {
             activePcHelpUntilMs_ = GetTickCount64() + 4800;
-            ShowHelpText("~r~[F8]~s~ 끄기  ~y~[Alt+F8]~s~ 자유 이동~n~~r~[Ctrl+Alt+F8]~s~ 강제 종료");
+            ShowHelpText("~r~[Ctrl+F8]~s~ 끄기  ~y~[Alt+F8]~s~ 자유 이동~n~~r~[Ctrl+Alt+F8]~s~ 강제 종료");
         }
         lastHelpTickMs_ = GetTickCount64();
     }

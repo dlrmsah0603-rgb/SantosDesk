@@ -159,11 +159,11 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
         }
 
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("TV 전원 켜기 [F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button("TV 전원 켜기 [Ctrl+F8]", ImVec2(-1, 32))) {
                 controller.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("TV 전원 끄기 [F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button("TV 전원 끄기 [Ctrl+F8]", ImVec2(-1, 32))) {
                 controller.RequestPowerOff();
             }
             if (ImGui::Button("커서 해제 (Ctrl+Alt+F8)", ImVec2(-1, 0))) {
@@ -212,7 +212,7 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
         ImGui::Begin("##TurnOnPrompt", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-        ImGui::Text("[E / F8] 내 PC 켜기 (HDMI 2 / PC)");
+        ImGui::Text("[E / Ctrl+F8] 내 PC 켜기 (HDMI 2 / PC)");
         ImGui::End();
     }
 }

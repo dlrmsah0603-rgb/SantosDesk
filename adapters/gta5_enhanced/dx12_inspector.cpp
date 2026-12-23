@@ -280,11 +280,11 @@ void Dx12Inspector::RenderIfVisible(IDXGISwapChain* swapChain,
         }
         ImGui::SameLine();
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("전원 켜기 [F8]")) {
+            if (ImGui::Button("전원 켜기 [Ctrl+F8]")) {
                 session.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("전원 끄기 [F8]")) {
+            if (ImGui::Button("전원 끄기 [Ctrl+F8]")) {
                 session.RequestPowerOff();
             }
         }

@@ -55,12 +55,12 @@ cmake --build build --config Debug --parallel
    - 웹 설정 패널: `http://localhost:28500`
    - 전용 바탕화면 폴더: `%USERPROFILE%\SantosDesk_Desktop` (기본 Windows 바탕화면은 건드리지 않습니다.)
 2. `SantosDesk.TestHost.exe`를 실행합니다.
-3. `[F8]` 또는 ImGui 패널의 **Power On TV [F8]** 버튼으로 전체 흐름을 확인할 수 있습니다.
+3. `[Ctrl+F8]` 또는 ImGui 패널의 **TV 전원 켜기 [Ctrl+F8]** 버튼으로 전체 흐름을 확인할 수 있습니다.
    - `NO_SIGNAL` → `BOOTING`(위장 로딩 + VRAM Trim + 디스플레이 마운트) → `ACTIVE_PC`(실시간 Blit + RCAS + 커서 합성) → `SHUTTING_DOWN`(`layout.json` 저장 + 언마운트 + 프리웜)
 
 ### 단축키 및 패드 조작
 
-- **전원 켜기 / 끄기:** `F8` (또는 바탕화면의 `⏻ PC 끄기 (게임 복귀)` 아이콘 더블클릭)
+- **전원 켜기 / 끄기:** `Ctrl + F8` (또는 바탕화면의 `⏻ PC 끄기 (게임 복귀)` 아이콘 더블클릭)
 - **화면 켠 채 자유 이동:** `Alt + F8` (TV 화면은 계속 재생, 조작·커서 게임 복귀)
 - **비상 강제 종료:** `Ctrl + Alt + F8` (커서·포커스 즉시 해제 후 검은 화면 + 자유 이동)
 - **패드 1단계(일시 게임 복귀):** `LB + RB + Back` 짧게 탭
@@ -73,9 +73,9 @@ cmake --build build --config Debug --parallel
 - **하이브리드 구조:** 동적 `ScriptHookV.dll` 런타임 브리지(카메라 고정, 캐릭터·미니맵 동시 숨김/복구, `DISABLE_ALL_CONTROL_ACTIONS`, 스트리밍 스로틀/프리웜, 온라인 감지) + DX12 단일 타겟 RT 트래커(`ResourceBarrier` 상태 검증 및 `ERR_GFX_STATE` 방지) + 기본 숨김 **`F9` ImGui RT 인스펙터**(`[TV:N]` 프로브 태그).
 - **인게임 조작:**
   - **GTA TV 시청 중:** **`H`**만 동작 — GTA TV를 끄고 `HDMI 2 / 내 PC` 대기화면으로 전환
-  - **대기화면:** **`F8`** 내 PC 켜기 / **`H`** 다시 GTA TV 켜기 / **`E` (또는 `ESC`)** TV 끄기(검은 화면 + 자유 이동, 중단 메뉴 억제)
-  - **내 PC 활성:** **`F8`** 정상 종료(대기화면 복귀) / **`Alt + F8`** 화면 켠 채 자유 이동 / **`Ctrl + Alt + F8`** 비상 강제 종료(검은 화면 + 자유 이동) — 진입 시 상단에 단축키 4.5초 안내
-  - **화면 켠 채 자유 이동 중:** TV 앞 4m 이내 **`E`** 고정 시야·내 PC 조작 복귀 / **`F8`** 자유 이동 유지한 채 종료(검은 화면) / **`Ctrl + Alt + F8`** 비상 강제 종료
+  - **대기화면:** **`Ctrl + F8`** 내 PC 켜기 / **`H`** 다시 GTA TV 켜기 / **`E` (또는 `ESC`)** TV 끄기(검은 화면 + 자유 이동, 중단 메뉴 억제)
+  - **내 PC 활성:** **`Ctrl + F8`** 정상 종료(대기화면 복귀) / **`Alt + F8`** 화면 켠 채 자유 이동 / **`Ctrl + Alt + F8`** 비상 강제 종료(검은 화면 + 자유 이동) — 진입 시 상단에 단축키 4.5초 안내
+  - **화면 켠 채 자유 이동 중:** TV 앞 4m 이내 **`E`** 고정 시야·내 PC 조작 복귀 / **`Ctrl + F8`** 자유 이동 유지한 채 종료(검은 화면) / **`Ctrl + Alt + F8`** 비상 강제 종료
   - **`F9`**: 개발/검증용 RT 인스펙터 토글 (`Lock`/`Save`, `Probe tvscreen`, `Bypass RP Check`)
 - **권장 가상 모니터 설정:** GTA V TV FBO(`512×256 BGRA8`)의 정확한 2:1 정수 배율인 **`1024×512 @ 60Hz (배율 100%)`**을 권장합니다. (레이 트레이싱 RTGI 활성화 시 순백 UI가 발광 광원으로 샘플링되어 벽면에 하얀 점(fireflies)이 보일 수 있습니다.)
 - **배포 스크립트 (관리자 권한 PowerShell):**
