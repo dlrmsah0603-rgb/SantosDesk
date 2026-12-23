@@ -1,4 +1,5 @@
 #include "scripthook_bridge.hpp"
+#include "santos/i18n.hpp"
 #include "santos/logger.hpp"
 
 #include <cstring>
@@ -57,6 +58,7 @@ constexpr UINT64 kDisableAllControlActions           = 0x5F4B6931816E599BULL;
 constexpr UINT64 kDisableControlAction               = 0xFE99B66D079CF6BCULL;
 constexpr UINT64 kIsDisabledControlJustPressed       = 0x91AEF906BCA88877ULL;
 constexpr UINT64 kSetEntityVisible                   = 0xEA1C610A04DB6BBBULL;
+constexpr UINT64 kGetCurrentLanguage                 = 0x2BDD44CC428A7EAEULL;
 constexpr UINT64 kSetReducePedModelBudget            = 0x77B5F9A36BF96710ULL;
 constexpr UINT64 kSetReduceVehicleModelBudget        = 0x80C527893080CCF3ULL;
 constexpr UINT64 kSetPedDensityMultiplierThisFrame   = 0x95E3D6257B166CF2ULL;
@@ -402,6 +404,17 @@ void ScriptHookBridge::ShowHelpText(const char* text) const {
 }
 
 void ScriptHookBridge::TickScript() {
+    // 0. Detect GTA V UI language once (0=en .. 8=ko .. 12=zh-CN)
+    if (gtaLanguage_.load() < 0) {
+        const int detected = InvokeNative<int>(
+            fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kGetCurrentLanguage);
+        if (detected >= 0 && detected < static_cast<int>(santos::i18n::UiLanguage::Count)) {
+            gtaLanguage_.store(detected);
+            SANTOS_LOG_INFO("[SHV] Detected GTA V language id=%d (%s)",
+                            detected, santos::i18n::ToCode(santos::i18n::FromGtaLanguageId(detected)));
+        }
+    }
+
     // 1. Online session guard (single-player offline only)
     const bool online = InvokeNative<bool>(
         fnNativeInit_, fnNativePush64_, fnNativeCall_, natives::kNetworkIsSessionStarted);
@@ -707,14 +720,19 @@ void ScriptHookBridge::TickScript() {
             helpMode = 1;
         }
     }
+    const int langOv = uiLanguageOverride_.load();
+    const auto activeLang = (langOv >= 0)
+        ? santos::i18n::FromGtaLanguageId(langOv)
+        : santos::i18n::FromGtaLanguageId(gtaLanguage_.load());
+    const auto& tr = santos::i18n::Strings(activeLang);
     if (helpMode != 0 && helpMode != lastHelpMode_) {
         if (helpMode == 1) {
-            ShowHelpText("~g~[H]~s~ 내 PC 대기화면");
+            ShowHelpText(tr.helpEnterStandby);
         } else if (helpMode == 2) {
-            ShowHelpText("HDMI 2 / 내 PC 대기화면~n~~g~[Ctrl+F8]~s~ 켜기  ~b~[H]~s~ TV  ~r~[E]~s~ 끄기");
+            ShowHelpText(tr.helpStandbyControls);
         } else if (helpMode == 3) {
             activePcHelpUntilMs_ = GetTickCount64() + 4800;
-            ShowHelpText("~r~[Ctrl+F8]~s~ 끄기  ~y~[Alt+F8]~s~ 자유 이동~n~~r~[Ctrl+Alt+F8]~s~ 강제 종료");
+            ShowHelpText(tr.helpActivePcControls);
         }
         lastHelpTickMs_ = GetTickCount64();
     }
@@ -784,6 +802,7 @@ void ScriptHookBridge::TickScript() {
         snapshot_.tvScreenRenderId   = tvRenderId;
         snapshot_.streamingThrottled = shouldThrottle;
         snapshot_.prewarmActive      = prewarmActive_;
+        snapshot_.gtaLanguage        = gtaLanguage_.load();
         if (tvDrawTick != 0) {
             snapshot_.tvScreenDrawTickMs = tvDrawTick;
         }

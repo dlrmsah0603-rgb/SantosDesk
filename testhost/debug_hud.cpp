@@ -1,4 +1,5 @@
 #include "debug_hud.hpp"
+#include "santos/imgui_i18n_font.hpp"
 #include "santos/logger.hpp"
 
 #include <imgui.h>
@@ -42,31 +43,7 @@ void OpenWebDashboard(uint32_t port) {
     ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
-const char* SessionStateToKo(SessionState state) noexcept {
-    switch (state) {
-        case SessionState::NoSignal:     return "대기 (NO_SIGNAL)";
-        case SessionState::Booting:      return "부팅 중 (BOOTING)";
-        case SessionState::ActivePc:     return "내 PC 활성 (ACTIVE_PC)";
-        case SessionState::ShuttingDown: return "종료 중 (SHUTTING_DOWN)";
-        default:                         return "알 수 없음";
-    }
-}
 
-void LoadKoreanImGuiFont(ImGuiIO& io) {
-    const char* candidates[] = {
-        "C:\\Windows\\Fonts\\malgun.ttf",
-        "C:\\Windows\\Fonts\\malgunbd.ttf",
-        "C:\\Windows\\Fonts\\gulim.ttc"
-    };
-    for (const char* path : candidates) {
-        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
-            if (io.Fonts->AddFontFromFileTTF(path, 16.0f, nullptr, io.Fonts->GetGlyphRangesKorean())) {
-                return;
-            }
-        }
-    }
-    io.Fonts->AddFontDefault();
-}
 
 } // namespace
 
@@ -89,7 +66,9 @@ bool DebugHud::Initialize(HWND hwnd, ID3D12Device* device, DXGI_FORMAT rtvFormat
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    LoadKoreanImGuiFont(io);
+    const auto initLang = santos::i18n::DetectSystemLanguage();
+    santos::i18n::LoadImGuiFontForLanguage(io, initLang, 16.0f);
+    loadedFontGroup_ = static_cast<uint8_t>(santos::i18n::FontGroupForLanguage(initLang));
     ImGui::StyleColorsDark();
 
     ImGuiStyle& style = ImGui::GetStyle();
@@ -126,6 +105,14 @@ bool DebugHud::HandleWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 void DebugHud::BeginFrame() {
     if (!initialized_) return;
+    if (pendingFontLang_ >= 0) {
+        const auto lang = santos::i18n::FromGtaLanguageId(pendingFontLang_);
+        pendingFontLang_ = -1;
+        ImGui_ImplDX12_InvalidateDeviceObjects();
+        santos::i18n::LoadImGuiFontForLanguage(ImGui::GetIO(), lang, 16.0f);
+        ImGui_ImplDX12_CreateDeviceObjects();
+        loadedFontGroup_ = static_cast<uint8_t>(santos::i18n::FontGroupForLanguage(lang));
+    }
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
@@ -137,66 +124,72 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
     const auto state = controller.GetState();
     const auto tel = controller.GetTelemetry();
     RuntimeConfig cfg = controller.GetConfig();
+    const auto lang = santos::i18n::ResolveLanguage(cfg.uiLanguage);
+    const auto wantGroup = static_cast<uint8_t>(santos::i18n::FontGroupForLanguage(lang));
+    if (wantGroup != loadedFontGroup_) {
+        pendingFontLang_ = static_cast<int>(lang);
+    }
+    const auto& tr = santos::i18n::Strings(lang);
 
     ImGui::SetNextWindowPos(ImVec2(18, 18), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(360, 0), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("SantosDesk TestHost 제어", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("상태: %s", SessionStateToKo(state));
-        ImGui::Text("채널: %s", ToString(controller.GetChannel()));
-        ImGui::Text("데몬 IPC: %s", controller.IsDaemonConnected() ? "연결됨" : "연결 끊김");
-        ImGui::Text("디스플레이: %s",
-                    tel.isVirtualDisplay ? "가상 모니터 (MttVDD)"
-                    : (tel.isFallbackDisplay ? "폴백 모니터" : "대기 중"));
-        ImGui::Text("캡처: %.1f fps  (%.2f ms)", tel.fps, tel.captureMs);
-        ImGui::Text("VRAM: %.0f / %.0f MB", tel.vramUsageMb, tel.vramBudgetMb);
-        ImGui::Text("스트리밍: %s", adapter.GetStreamingStatusText());
+    if (ImGui::Begin(tr.thTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text(tr.thStateFmt, santos::i18n::SessionStateLabel(state, lang));
+        ImGui::Text(tr.thChannelFmt, ToString(controller.GetChannel()));
+        ImGui::Text(tr.thDaemonIpcFmt, controller.IsDaemonConnected() ? tr.inspConnected : tr.inspDisconnected);
+        ImGui::Text(tr.thDisplayFmt,
+                    tel.isVirtualDisplay ? tr.thDispVirtual
+                    : (tel.isFallbackDisplay ? tr.thDispFallback : tr.thDispStandby));
+        ImGui::Text(tr.thCaptureFmt, tel.fps, tel.captureMs);
+        ImGui::Text(tr.thVramFmt, tel.vramUsageMb, tel.vramBudgetMb);
+        ImGui::Text(tr.thStreamingFmt, adapter.GetStreamingStatusText());
 
         ImGui::Separator();
 
         bool onPcChannel = adapter.IsOnPcChannel();
-        if (ImGui::Checkbox("HDMI 2 / PC 채널 활성", &onPcChannel)) {
+        if (ImGui::Checkbox(tr.thHdmiActive, &onPcChannel)) {
             adapter.SetOnPcChannel(onPcChannel);
         }
 
         if (state == SessionState::NoSignal) {
-            if (ImGui::Button("TV 전원 켜기 [Ctrl+F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button(tr.thPowerOn, ImVec2(-1, 32))) {
                 controller.RequestPowerOn();
             }
         } else if (state == SessionState::ActivePc) {
-            if (ImGui::Button("TV 전원 끄기 [Ctrl+F8]", ImVec2(-1, 32))) {
+            if (ImGui::Button(tr.thPowerOff, ImVec2(-1, 32))) {
                 controller.RequestPowerOff();
             }
-            if (ImGui::Button("커서 해제 (Ctrl+Alt+F8)", ImVec2(-1, 0))) {
+            if (ImGui::Button(tr.thReleaseCursor, ImVec2(-1, 0))) {
                 controller.SetInputCapturePaused(true);
             }
         } else {
-            ImGui::TextDisabled("전환 중 (%s)...", SessionStateToKo(state));
+            ImGui::TextDisabled(tr.thTransitionFmt, santos::i18n::SessionStateLabel(state, lang));
         }
 
         ImGui::Separator();
         bool changed = false;
-        changed |= ImGui::Checkbox("FSR RCAS 선명화", &cfg.rcasEnabled);
-        changed |= ImGui::SliderFloat("RCAS 선명도", &cfg.rcasSharpness, 0.0f, 1.0f, "%.2f");
-        changed |= ImGui::Checkbox("HDR10 출력 (PQ)", &cfg.hdrOutput);
-        changed |= ImGui::Checkbox("부팅 시 VRAM 정리", &cfg.vramTrimEnabled);
-        changed |= ImGui::Checkbox("폴백 시 커서 가두기", &cfg.lockCursorOnFallback);
-        changed |= ImGui::Checkbox("가상 모니터 전용 강제 (MttVDD)", &cfg.requireVirtualDisplay);
-        changed |= ImGui::Checkbox("작업표시줄 덮기", &cfg.coverTaskbar);
+        changed |= ImGui::Checkbox(tr.thRcasEnable, &cfg.rcasEnabled);
+        changed |= ImGui::SliderFloat(tr.thRcasSharpness, &cfg.rcasSharpness, 0.0f, 1.0f, "%.2f");
+        changed |= ImGui::Checkbox(tr.thHdrOutput, &cfg.hdrOutput);
+        changed |= ImGui::Checkbox(tr.thVramTrim, &cfg.vramTrimEnabled);
+        changed |= ImGui::Checkbox(tr.thLockCursorFallback, &cfg.lockCursorOnFallback);
+        changed |= ImGui::Checkbox(tr.thRequireVirtual, &cfg.requireVirtualDisplay);
+        changed |= ImGui::Checkbox(tr.thCoverTaskbar, &cfg.coverTaskbar);
         if (changed) {
             controller.SetConfig(cfg);
         }
 
         ImGui::Separator();
         if (!controller.IsDaemonConnected()) {
-            if (ImGui::Button("데몬 실행", ImVec2(160, 0))) {
+            if (ImGui::Button(tr.thLaunchDaemon, ImVec2(160, 0))) {
                 LaunchDaemonSibling();
             }
             ImGui::SameLine();
-            if (ImGui::Button("IPC 재연결", ImVec2(160, 0))) {
+            if (ImGui::Button(tr.thReconnectIpc, ImVec2(160, 0))) {
                 controller.TryConnectDaemon();
             }
         } else {
-            if (ImGui::Button("웹 제어판 열기 (:28500)", ImVec2(-1, 0))) {
+            if (ImGui::Button(tr.thOpenWebUi, ImVec2(-1, 0))) {
                 OpenWebDashboard(cfg.webPort);
             }
         }
@@ -212,7 +205,7 @@ void DebugHud::BuildUi(core::SessionController& controller, TestHostGameAdapter&
         ImGui::Begin("##TurnOnPrompt", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-        ImGui::Text("[E / Ctrl+F8] 내 PC 켜기 (HDMI 2 / PC)");
+        ImGui::TextUnformatted(tr.thPromptTurnOn);
         ImGui::End();
     }
 }

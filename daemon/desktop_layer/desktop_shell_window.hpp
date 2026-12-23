@@ -1,5 +1,7 @@
 #pragma once
 
+#include "santos/i18n.hpp"
+
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -41,6 +43,8 @@ public:
 
     void SetCoverTaskbar(bool cover);
     bool GetCoverTaskbar() const noexcept { return coverTaskbar_; }
+    void SetLanguage(santos::i18n::UiLanguage lang);
+    santos::i18n::UiLanguage GetLanguage() const noexcept { return uiLanguage_; }
     void SetExcludedProcessId(DWORD pid) noexcept { excludedGamePid_.store(pid); }
     void ActivateForInput();
 
@@ -106,6 +110,7 @@ private:
     RECT                     monitorRect_   = {};
     RECT                     currentRect_   = {};
     bool                     coverTaskbar_  = true;
+    santos::i18n::UiLanguage uiLanguage_    = santos::i18n::DetectSystemLanguage();
     float                    dpiScale_      = 1.0f;
     bool                     desktopIconsImported_ = false;
     PowerOffCallback         onPowerOff_;

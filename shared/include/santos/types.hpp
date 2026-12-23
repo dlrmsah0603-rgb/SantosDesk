@@ -68,6 +68,7 @@ struct RuntimeConfig {
     bool        coverTaskbar               = true;
     std::string wallpaperPath;
     std::string preferredMonitorName;      // Empty = auto (prefer virtual monitor)
+    std::string uiLanguage = "auto";       // "auto" (GTA/OS) or en/fr/de/it/es/pt-BR/pl/ru/ko/zh-TW/ja/es-MX/zh-CN
 };
 
 struct DisplayTargetInfo {

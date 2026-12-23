@@ -23,7 +23,9 @@ public:
 
 private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> imguiSrvHeap_;
-    bool initialized_ = false;
+    bool    initialized_          = false;
+    uint8_t loadedFontGroup_      = 0xFF;
+    int     pendingFontLang_      = -1;
 };
 
 } // namespace santos::testhost

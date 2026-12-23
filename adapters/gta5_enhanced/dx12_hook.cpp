@@ -5,6 +5,7 @@
 #include "gta5e_adapter.hpp"
 #include "scripthook_bridge.hpp"
 #include "santos/core/session_controller.hpp"
+#include "santos/i18n.hpp"
 #include "santos/logger.hpp"
 
 #include <MinHook.h>
@@ -203,6 +204,10 @@ HRESULT STDMETHODCALLTYPE HookedPresent(IDXGISwapChain* swapChain, UINT syncInte
         }
 
         gSession.Tick(dt);
+        const std::string& cfgLang = gSession.GetConfig().uiLanguage;
+        shv.SetUiLanguageOverride((cfgLang.empty() || cfgLang == "auto")
+                                      ? -1
+                                      : static_cast<int>(santos::i18n::FromCode(cfgLang)));
         if (gSession.ConsumeForceExitToFreeRoam()) {
             shv.ForceExitStandby();
         }

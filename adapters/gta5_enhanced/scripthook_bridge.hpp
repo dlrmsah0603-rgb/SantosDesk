@@ -23,6 +23,7 @@ struct RpSnapshot {
     bool     streamingThrottled = false;
     bool     prewarmActive      = false;
     uint64_t tvScreenDrawTickMs = 0;
+    int      gtaLanguage        = -1;
 };
 
 // Dynamic runtime bridge to ScriptHookV.dll (no compile-time SDK .lib dependency).
@@ -43,6 +44,8 @@ public:
     bool IsHdmiStandbyActive() const noexcept;
     bool IsFreeRoamMode() const noexcept { return freeRoamMode_.load(); }
     bool IsReopeningGtaTv() const noexcept { return reopeningGtaTv_.load(); }
+    int  GetGtaLanguage() const noexcept { return gtaLanguage_.load(); }
+    void SetUiLanguageOverride(int langId) noexcept { uiLanguageOverride_.store(langId); }
 
     void SetSessionState(SessionState state);
     void SetFreeRoamMode(bool freeRoam) { freeRoamMode_.store(freeRoam); }
@@ -105,6 +108,8 @@ private:
     std::atomic<bool> throttleStreaming_{false};
     std::atomic<bool> prewarmRequested_{false};
     std::atomic<SessionState> sessionState_{SessionState::NoSignal};
+    std::atomic<int>  gtaLanguage_{-1};
+    std::atomic<int>  uiLanguageOverride_{-1};
 
     // Script-thread-only state
     bool     hKeyPrev_           = false;

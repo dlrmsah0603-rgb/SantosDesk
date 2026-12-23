@@ -428,6 +428,21 @@ void DesktopShellWindow::SetCoverTaskbar(bool cover) {
                     currentRect_.left, currentRect_.top, w, h, coverTaskbar_ ? 1 : 0);
 }
 
+void DesktopShellWindow::SetLanguage(santos::i18n::UiLanguage lang) {
+    if (uiLanguage_ == lang) return;
+    uiLanguage_ = lang;
+    const std::wstring powerLabel = santos::i18n::Utf8ToWide(santos::i18n::Strings(uiLanguage_).shellPowerOffIcon);
+    for (auto& item : items_) {
+        if (item.isPowerOff) {
+            item.displayName = powerLabel;
+            break;
+        }
+    }
+    if (hwnd_ && visible_.load()) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
 void DesktopShellWindow::SetWallpaperPath(const std::wstring& path, bool notifyCallback) {
     wallpaperPath_ = path;
     LoadWallpaper();
@@ -458,7 +473,8 @@ bool DesktopShellWindow::ChooseWallpaperDialog() {
         {L"All Files (*.*)", L"*.*"}
     };
     dialog->SetFileTypes(ARRAYSIZE(filters), filters);
-    dialog->SetTitle(L"SantosDesk 배경화면 선택");
+    const std::wstring dlgTitle = santos::i18n::Utf8ToWide(santos::i18n::Strings(uiLanguage_).shellWallpaperTitle);
+    dialog->SetTitle(dlgTitle.c_str());
 
     const HRESULT hr = dialog->Show(nullptr);
     if (FAILED(hr)) {
@@ -968,10 +984,10 @@ void DesktopShellWindow::ReloadItems() {
         return fallback;
     };
 
-    // Always pin built-in "⏻ PC 끄기 (게임 복귀)" icon first to prevent OS shutdown misclicks
+    // Always pin built-in power-off icon first to prevent OS shutdown misclicks
     DesktopIconItem powerOff{};
     powerOff.key = kPowerOffKey;
-    powerOff.displayName = L"⏻ PC 끄기\n(게임 복귀)";
+    powerOff.displayName = santos::i18n::Utf8ToWide(santos::i18n::Strings(uiLanguage_).shellPowerOffIcon);
     powerOff.isPowerOff = true;
     auto posIt = savedPositions_.find(powerOff.key);
     powerOff.position = (posIt != savedPositions_.end() && isInBounds(posIt->second))
@@ -1131,10 +1147,10 @@ void DesktopShellWindow::Render() {
 
     // Subtle bottom-right watermark
     if (watermarkFormat_) {
-        const wchar_t wm[] = L"SantosDesk  •  독립 가상 바탕화면";
+        const std::wstring wm = santos::i18n::Utf8ToWide(santos::i18n::Strings(uiLanguage_).shellWatermark);
         renderTarget_->DrawText(
-            wm, static_cast<UINT32>(wcslen(wm)), watermarkFormat_.Get(),
-            D2D1::RectF(sz.width - 420.0f, sz.height - 44.0f, sz.width - 20.0f, sz.height - 14.0f),
+            wm.c_str(), static_cast<UINT32>(wm.size()), watermarkFormat_.Get(),
+            D2D1::RectF(sz.width - 480.0f, sz.height - 44.0f, sz.width - 20.0f, sz.height - 14.0f),
             wmBrush.Get());
     }
 
@@ -1429,23 +1445,25 @@ LRESULT DesktopShellWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             ClientToScreen(hwnd, &pt);
             HMENU menu = CreatePopupMenu();
             if (menu) {
-                AppendMenuW(menu, MF_STRING, 1, L"⏻ PC 끄기 (게임 복귀)");
+                const auto& tr = santos::i18n::Strings(uiLanguage_);
+                AppendMenuW(menu, MF_STRING, 1, santos::i18n::Utf8ToWide(tr.shellMenuPowerOff).c_str());
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                 if (deletableCount > 0) {
+                    const std::wstring delBase = santos::i18n::Utf8ToWide(tr.shellMenuDelete);
                     const std::wstring delLabel = (deletableCount > 1)
-                        ? (L"선택 항목 삭제 (휴지통) (" + std::to_wstring(deletableCount) + L"개)")
-                        : L"선택 항목 삭제 (휴지통)";
+                        ? (delBase + L" (" + std::to_wstring(deletableCount) + L")")
+                        : delBase;
                     AppendMenuW(menu, MF_STRING, 5, delLabel.c_str());
                     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                 }
-                AppendMenuW(menu, MF_STRING, 2, L"바탕화면 폴더 열기");
-                AppendMenuW(menu, MF_STRING, 6, L"배경화면 변경...");
+                AppendMenuW(menu, MF_STRING, 2, santos::i18n::Utf8ToWide(tr.shellMenuOpenFolder).c_str());
+                AppendMenuW(menu, MF_STRING, 6, santos::i18n::Utf8ToWide(tr.shellMenuChangeWallpaper).c_str());
                 if (!wallpaperPath_.empty()) {
-                    AppendMenuW(menu, MF_STRING, 7, L"기본 배경화면으로 복원");
+                    AppendMenuW(menu, MF_STRING, 7, santos::i18n::Utf8ToWide(tr.shellMenuResetWallpaper).c_str());
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(menu, MF_STRING, 3, L"기존 바탕화면 아이콘 가져오기");
-                AppendMenuW(menu, MF_STRING, 4, L"아이콘 새로고침");
+                AppendMenuW(menu, MF_STRING, 3, santos::i18n::Utf8ToWide(tr.shellMenuImportIcons).c_str());
+                AppendMenuW(menu, MF_STRING, 4, santos::i18n::Utf8ToWide(tr.shellMenuRefreshIcons).c_str());
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
                 PostMessageW(hwnd, WM_NULL, 0, 0);

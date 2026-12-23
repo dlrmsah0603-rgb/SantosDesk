@@ -3,6 +3,7 @@
 #include "dx12_rt_tracker.hpp"
 #include "gta5e_adapter.hpp"
 #include "santos/core/session_controller.hpp"
+#include "santos/i18n.hpp"
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -51,6 +52,7 @@ private:
     std::atomic<bool> visible_{false};
     std::atomic<bool> probeAll512_{false};
     bool              f9Prev_          = false;
+    uint8_t           loadedFontGroup_ = 0xFF;
 
     DXGI_FORMAT       backBufferFormat_ = DXGI_FORMAT_R8G8B8A8_UNORM;
     UINT              bufferCount_      = 0;

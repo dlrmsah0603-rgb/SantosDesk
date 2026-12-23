@@ -1,5 +1,6 @@
 #include "desktop_layer/desktop_shell_window.hpp"
 #include "ipc_server.hpp"
+#include "santos/i18n.hpp"
 #include "santos/ipc_protocol.hpp"
 #include "santos/logger.hpp"
 #include "vdd/monitor_enumerator.hpp"
@@ -60,10 +61,11 @@ constexpr wchar_t kTrayWindowClass[] = L"SantosDesk_TrayWindowClass";
 DWORD gMainThreadId = 0;
 
 struct TrayContext {
-    uint32_t              webPort = 28500;
-    std::function<void()> onOpenFolder;
-    std::function<void()> onHideAndRelease;
-    std::function<void()> onQuit;
+    uint32_t                                 webPort = 28500;
+    std::function<santos::i18n::UiLanguage()> getLanguage;
+    std::function<void()>                    onOpenFolder;
+    std::function<void()>                    onHideAndRelease;
+    std::function<void()>                    onQuit;
 };
 
 void OpenWebUi(uint32_t port) {
@@ -90,13 +92,15 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             GetCursorPos(&pt);
             HMENU menu = CreatePopupMenu();
             if (menu) {
+                const auto lang = ctx->getLanguage ? ctx->getLanguage() : santos::i18n::DetectSystemLanguage();
+                const auto& tr = santos::i18n::Strings(lang);
                 const std::wstring openWebLabel =
-                    L"웹 제어판 열기 (localhost:" + std::to_wstring(ctx->webPort) + L")";
+                    santos::i18n::Utf8ToWide(tr.trayOpenWebPrefix) + std::to_wstring(ctx->webPort) + L")";
                 AppendMenuW(menu, MF_STRING, kTrayCmdOpenWeb, openWebLabel.c_str());
-                AppendMenuW(menu, MF_STRING, kTrayCmdOpenFolder, L"바탕화면 폴더 열기");
-                AppendMenuW(menu, MF_STRING, kTrayCmdHideShell, L"가상 바탕화면 숨기기 / 커서 해제");
+                AppendMenuW(menu, MF_STRING, kTrayCmdOpenFolder, santos::i18n::Utf8ToWide(tr.trayOpenFolder).c_str());
+                AppendMenuW(menu, MF_STRING, kTrayCmdHideShell, santos::i18n::Utf8ToWide(tr.trayHideShell).c_str());
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(menu, MF_STRING, kTrayCmdExit, L"데몬 종료");
+                AppendMenuW(menu, MF_STRING, kTrayCmdExit, santos::i18n::Utf8ToWide(tr.trayExit).c_str());
 
                 SetForegroundWindow(hwnd);
                 const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
@@ -246,6 +250,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         });
 
     shell.SetCoverTaskbar(config.coverTaskbar);
+    shell.SetLanguage(santos::i18n::ResolveLanguage(config.uiLanguage));
     if (!config.wallpaperPath.empty()) {
         shell.SetWallpaperPath(Utf8ToWide(config.wallpaperPath), false);
     } else if (!shell.GetWallpaperPath().empty()) {
@@ -255,6 +260,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // System tray icon for easy access, status tooltip, and clean shutdown
     TrayContext trayCtx{};
     trayCtx.webPort = config.webPort;
+    trayCtx.getLanguage = [&]() {
+        return santos::i18n::ResolveLanguage(webServer.GetConfig().uiLanguage);
+    };
     trayCtx.onOpenFolder = [&]() {
         shell.OpenDesktopFolder();
     };
@@ -501,6 +509,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 }
                 if (shell.GetCoverTaskbar() != updated.coverTaskbar) {
                     shell.SetCoverTaskbar(updated.coverTaskbar);
+                }
+                const auto nextLang = santos::i18n::ResolveLanguage(updated.uiLanguage);
+                if (shell.GetLanguage() != nextLang) {
+                    shell.SetLanguage(nextLang);
                 }
                 const std::wstring wpW = Utf8ToWide(updated.wallpaperPath);
                 if (shell.GetWallpaperPath() != wpW) {
